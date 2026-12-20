@@ -6,6 +6,8 @@ import io.github.libfdx.assets.AssetManager;
 import io.github.libfdx.core.FdxFuture;
 import io.github.libfdx.samples.cedarinlet.sky.MistHabitat;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Random;
@@ -29,6 +31,7 @@ public final class OpeningScene {
 
     private final HashMap<String, FdxFuture<byte[]>> requests = new HashMap<>();
     private final HashMap<String, byte[]> data = new HashMap<>();
+    private final AssetManager assets;
     private final OpeningBudget budget;
     private final OpeningBudget.Scheduler scheduler;
     private final SceneryMesh.IndexSink inspection;
@@ -50,6 +53,7 @@ public final class OpeningScene {
     public ByteBuffer survey, mist;
 
     public OpeningScene(AssetManager assets, LakeTerrain lake, SceneryMesh.IndexSink inspection, OpeningBudget.Scheduler scheduler) {
+        this.assets = assets;
         this.scheduler = scheduler;
         this.budget = new OpeningBudget(scheduler);
         this.lake = lake;
@@ -65,7 +69,12 @@ public final class OpeningScene {
         var files = next == Stage.BUILDINGS ? BUILDING_FILES : TERRAIN_FILES;
         if (data.isEmpty()) {
             for (String name : files) if (!requests.get(name).isDone()) return;
-            for (String name : files) data.put(name, requests.remove(name).get());
+            for (String name : files) {
+                // The worker owns the byte array until that mesh is packed. Drop the manager's
+                // direct reference on its owner thread instead of retaining every GLB through loading.
+                data.put(name, requests.remove(name).get());
+                assets.unload(name);
+            }
         }
         // Claim the stage before scheduling. A fast worker can publish its successor before submit returns.
         stage = Stage.RUNNING;
@@ -114,14 +123,27 @@ public final class OpeningScene {
     }
 
     private void pack(Layer layer, SceneryMesh mesh, int start, int cell, float spacing, float range) {
+        pack(layer, mesh, start, cell, spacing, range, null);
+    }
+
+    private void pack(Layer layer, SceneryMesh mesh, int start, int cell, float spacing, float range, int[] treeIds) {
         budget.checkpoint();
         if (mesh.count() <= start || (mesh.count() - start) % 3 != 0)
             throw new IllegalStateException("Incomplete Cedar geometry for " + layer + " (" + (mesh.count() - start) + " vertices)");
-        var result = layer == Layer.NEEDLES || layer == Layer.TRUNKS
-                ? mesh.treeCells(start, mesh.count(), cell) : mesh.cells(start, mesh.count(), cell);
+        var result = treeIds == null ? mesh.cells(start, mesh.count(), cell)
+                : mesh.treeCells(start, mesh.count(), cell, treeIds);
         boolean soil = layer == Layer.MOUNTAINS || layer == Layer.GROUND;
-        result.pack(mesh, start, spacing, range, soil ? lake : null);
-        if (layer == Layer.MOUNTAINS) result.basin = forest.basin;
+        // Only build another index range for layers with expensive distant geometry.
+        // Each shift doubles the grouping distance. The measured screen error still
+        // decides whether a cell can use that range in the current view.
+        int shift = switch (layer) {
+            case MOUNTAINS, GROUND, NEEDLES -> 1;
+            case SEDGES -> 2;
+            case FITTINGS -> 3;
+            default -> 0;
+        };
+        result.pack(mesh, start, spacing, range, soil ? lake : null, shift);
+        result.nearRowsFirst = layer == Layer.MOUNTAINS;
         if (layer.ordinal() != published) throw new IllegalStateException("Unexpected opening layer " + layer);
         layers[layer.ordinal()] = result;
         published++;
@@ -158,9 +180,7 @@ public final class OpeningScene {
         mesh.survey(lake, 0, true);
         int firstProps = mesh.count();
         var plants = new SceneryMesh(inspection, budget);
-        new AlpineShore(plants, stones).forest(forest);
-        pack(Layer.NEEDLES, plants, plants.partitionNeedles(0), 5, .28f, 18);
-        pack(Layer.TRUNKS, plants, 0, 5, .32f, 18);
+        packTrees(plants);
         plantOuterBank(lake, forest, budget);
         shore.plantGround(plants);
         pack(Layer.SEDGES, plants, 0, 4, .12f, 18);
@@ -170,6 +190,21 @@ public final class OpeningScene {
         shore.shadeGround(0);
         ridge = mesh.pebbleRidge(0);
         pack(Layer.GROUND, mesh, 0, 12, 1.18f, 66);
+    }
+
+    // Preserve each authored tree's identity across the material split. Only cell membership
+    // survives packing. The triangle IDs never become a vertex attribute or an upload.
+    private void packTrees(SceneryMesh plants) {
+        var starts = new ArrayList<Integer>();
+        new AlpineShore(plants, stones).forest(forest, (root, vertex) -> starts.add(vertex / 3));
+        int[] treeIds = new int[plants.count() / 3];
+        for (int i = 0; i < starts.size(); i++) {
+            int end = i + 1 < starts.size() ? starts.get(i + 1) : treeIds.length;
+            Arrays.fill(treeIds, starts.get(i), end, i);
+        }
+        int boundary = plants.partitionNeedles(0, treeIds);
+        pack(Layer.NEEDLES, plants, boundary, 5, .28f, 18, treeIds);
+        pack(Layer.TRUNKS, plants, 0, 5, .32f, 18, treeIds);
     }
 
     static void plantOuterBank(LakeTerrain lake, ForestStands forest, OpeningBudget budget) {

@@ -23,7 +23,7 @@ import java.util.IdentityHashMap;
  * Owns only the generated line buffers. Geometry, pipeline and instance bindings are borrowed.
  */
 public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.TerrainInspection, RenderPass, Disposable {
-    private static final int STATIC = 0, ANIMATED = 1, GRASS = 2, WATER = 3, DIRECT = 4, SKIP = -1;
+    private static final int STATIC = 0, ANIMATED = 1, GRASS = 2, WATER = 3, DIRECT = 4, STROKE = 5, SEDGE = 6, SKIP = -1;
 
     private static final class Page {
         final Buffer triangles;
@@ -60,6 +60,8 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
     private boolean disposed;
     private int primaryTriangles, reducedTriangles, waterTriangles;
     private int originalTerrain, submittedTerrain;
+    private PlayerFrustum frustum;
+    private boolean inspecting, selectedEdges;
 
     @Override
     public void register(Buffer buffer, ByteBuffer triangles, int level) {
@@ -76,10 +78,32 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
         var scratch = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder());
         for (; prepared < uploads.size(); prepared++) {
             var entry = uploads.get(prepared);
-            expand(entry.source, scratch);
-            entry.lines = device.createBuffer(BufferDescriptor.staticIndex("Cedar triangle edges", scratch.remaining()));
-            device.writeBuffer(entry.lines, scratch);
+            if (entry.lines == null) uploadEdges(device, entry, scratch);
         }
+    }
+
+    private static void uploadEdges(GraphicsDevice device, Page entry, ByteBuffer scratch) {
+        expand(entry.source, scratch);
+        entry.lines = device.createBuffer(BufferDescriptor.staticIndex("Cedar triangle edges", scratch.remaining()));
+        device.writeBuffer(entry.lines, scratch);
+    }
+
+    /** Expand just the selected pages, once, even when one page has many draw ranges. */
+    public void prepareSelection(GraphicsDevice device) {
+        if (selectedEdges) return;
+        int capacity = 0;
+        for (int i = 0; i < size; i++) {
+            var page = draws.get(i).page;
+            if (page != null && page.lines == null) capacity = Math.max(capacity, page.source.limit() * 2);
+        }
+        if (capacity > 0) {
+            var scratch = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder());
+            for (int i = 0; i < size; i++) {
+                var page = draws.get(i).page;
+                if (page != null && page.lines == null) uploadEdges(device, page, scratch);
+            }
+        }
+        selectedEdges = true;
     }
 
     /** Leave inspection without keeping a second copy of every mesh's indices on the GPU. */
@@ -89,6 +113,7 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
             entry.lines = null;
         }
         prepared = 0;
+        selectedEdges = false;
     }
 
     // Preserve the exact triangle order. Even a culled subrange maps to twice its index offset
@@ -119,10 +144,67 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
     }
 
     public RenderPass begin(RenderPass pass) {
+        reset();
         target = pass;
+        return this;
+    }
+
+    private void reset() {
         size = primaryTriangles = reducedTriangles = waterTriangles = 0;
         originalTerrain = submittedTerrain = 0;
-        return this;
+        selectedEdges = false;
+    }
+
+    /** Append the player's cached shore, main draws and late plants to the same list.
+     * All borrowed buffers must remain unchanged until finishInspection. */
+    public void beginInspection() {
+        reset();
+        inspecting = true;
+    }
+
+    public void captureFrustum(GraphicsDevice device, DebugCamera player) {
+        if (frustum == null) frustum = new PlayerFrustum();
+        frustum.capture(device, player);
+    }
+
+    public int drawCount() {
+        return size;
+    }
+
+    /** Render only captured geometry. The caller supplies the observer projection and ends the pass. */
+    public void inspect(RenderPass pass, int width, int height, boolean grid, boolean bounds) {
+        if (!inspecting || grid && !selectedEdges) throw new IllegalStateException("No prepared inspection");
+        target = pass;
+        try {
+            replay(false, grid ? 1 : 2);
+            if (grid) replay(true, 1);
+            if (bounds) drawFrustum(target, width, height);
+        } finally {
+            target = null;
+        }
+    }
+
+    /** Test the captured frustum against the same depth attachment as the visible geometry. */
+    public void drawFrustum(RenderPass pass, int width, int height) {
+        pass.setPipeline(fill);
+        float thickness = Math.max(3, Math.min(width, height) / 180f);
+        parameters.setFloat4(options, STROKE, thickness / width, thickness / height, 1);
+        pass.setParameterBlock(0, 0, parameters);
+        pass.setTextureBinding(1, 12, gait);
+        pass.setTextureBinding(1, 20, survey);
+        frustum.draw(pass);
+    }
+
+    public void finishInspection() {
+        inspecting = false;
+        reset();
+        if (frustum != null) frustum.dispose();
+        frustum = null;
+    }
+
+    @Override
+    public void setScissor(int x, int y, int width, int height) {
+        // A scissor is a raster test. Retain the ranges the player submitted before clipping.
     }
 
     @Override
@@ -142,7 +224,7 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
     @Override
     public void setPipeline(RenderPipeline pipeline) {
         kind = pipeline == water ? WATER : pipeline == grass ? GRASS : pipeline == animated ? ANIMATED
-                : pipeline == fringe ? SKIP : STATIC;
+                : pipeline == fringe ? (inspecting ? SEDGE : SKIP) : STATIC;
     }
 
     @Override
@@ -164,7 +246,7 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
     @Override
     public void drawIndexed(int count, int copies, int first, int baseVertex, int firstInstance) {
         if (kind == SKIP) return; // Duplicate antialiased foliage fringes.
-        if (page == null || page.lines == null || baseVertex != 0 || firstInstance != 0)
+        if (page == null || !inspecting && page.lines == null || baseVertex != 0 || firstInstance != 0)
             throw new IllegalStateException("Unexpected Cedar Inlet mesh binding");
         record(page, kind, count, copies, first, page.level);
     }
@@ -193,16 +275,17 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
 
     @Override
     public void end() {
+        if (inspecting && target == null) return;
         try {
-            replay(false);
-            replay(true);
+            replay(false, 0);
+            replay(true, 0);
         } finally {
             target.end();
             target = null;
         }
     }
 
-    private void replay(boolean lines) {
+    private void replay(boolean lines, int display) {
         target.setPipeline(lines ? edges : fill);
         target.setTextureBinding(1, 20, survey);
         int previousKind = -1, previousLevel = -1;
@@ -211,9 +294,9 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
             Draw draw = draws.get(i);
             // Expanded triangles carry their own three corners. Draw their edges in the fill pass.
             if (lines && draw.kind == DIRECT) continue;
-            int level = lines || draw.kind == DIRECT ? draw.level : 0;
+            int level = lines || display != 0 || draw.kind == DIRECT ? draw.level : 0;
             if (draw.kind != previousKind || level != previousLevel) {
-                parameters.setFloat4(options, draw.kind, level, lines ? 1 : 0, 0);
+                parameters.setFloat4(options, draw.kind, level, lines ? 1 : 0, display);
                 target.setParameterBlock(0, 0, parameters);
                 if (draw.kind != previousKind) target.setTextureBinding(1, 12, draw.kind == WATER ? wake : gait);
                 previousKind = draw.kind;
@@ -272,6 +355,7 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
 
     @Override
     public void dispose() {
+        finishInspection();
         releaseEdges();
         pages.clear();
         uploads.clear();

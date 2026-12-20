@@ -26,6 +26,7 @@ struct Scene {
     localMaps : vec4f,
     previousCanopy : vec4f, // Last probe volume origin and the weight still carried by it.
     canopyPage : f32, // Left or right half of the canopy atlas.
+    treeTint : f32, // Main-view diagnostic. Preserve cutouts, blend coverage and cached depth.
     paddlerChest : vec4f,
     shaftWrist : vec4f,
     capWrist : vec4f,
@@ -49,6 +50,10 @@ struct Scene {
     vegetation : vec4f, // Snow, branch LOD, immersion, squared wave range (-1 disables bed clipping).
     basinBedCenter : vec4f, // Lakebed survey origin in XZ, pier enabled, basin enabled.
     wind : array<vec4f,5>, // WindField axis, baseline, strength, travelling bands and phase.
+    // The player chooses geometry. The active lens supplies eyeTime and viewProjection
+    // for shading, so flying the inspector never turns a card or re-tessellates the lake.
+    geometryEye : vec4f,
+    geometryRight : vec4f,
 };
 @group(0) @binding(0) var<uniform> scene : Scene;
 @group(1) @binding(0) var cedar : texture_2d<f32>;
@@ -351,6 +356,13 @@ fn withSwash(surface:Surface)->Surface {
 @vertex fn worldGroundVertex(v:WorldVertex)->Surface { return withSwash(worldSurface(v)); }
 @vertex fn worldCrownVertex(v:WorldVertex)->Surface { return worldSurface(v); }
 @vertex fn sceneryVertex(v:Input)->Surface { return transformSurface(v, false); }
+
+// Forest batches have one material each. Passing its code directly lets
+// the vertex compiler strip unrelated rigs without changing wind or LOD.
+@vertex fn worldNeedleVertex(v:WorldVertex)->Surface { return worldMaterial(v,4.); }
+@vertex fn worldTrunkVertex(v:WorldVertex)->Surface { return worldMaterial(v,13.); }
+@vertex fn needleVertex(v:Input)->Surface { return transformMaterial(v,false,31.); }
+@vertex fn trunkVertex(v:Input)->Surface { return transformMaterial(v,false,32.); }
 fn plantTexel(uv:vec2f,dx:vec2f,dy:vec2f)->vec4f {
     // Boughs, understory, individual sedge sprays, and grouped fans share one atlas.
     let understory=uv.x<-.5;let sedge=uv.x < -2.5;let grouped=uv.x < -4.5;
@@ -377,8 +389,12 @@ fn plantTexel(uv:vec2f,dx:vec2f,dy:vec2f)->vec4f {
 fn fernChart(u:f32)->bool {
     return u>=-2. && u<=-1.5;
 }
+fn selectionEye()->vec3f {
+    let eye=scene.geometryEye.xyz;
+    return vec3f(eye.x,select(eye.y,-eye.y,scene.passInfo.x==1.),eye.z);
+}
 fn windVisibility(p:vec2f)->f32 {
-    return 1.-smoothstep(70.,155.,distance(p,scene.eyeTime.xz));
+    return 1.-smoothstep(70.,155.,distance(p,scene.geometryEye.xz));
 }
 struct PlantBend { delta:vec3f, tilt:vec2f };
 fn vegetationPose(p:vec3f,uv:vec2f,mat:f32,wood:f32,shoot:f32)->PlantBend {
@@ -569,10 +585,9 @@ fn apronBank(p:vec3f)->f32 {
 }
 
 struct DecodedSurface { surface:Surface, bend:f32 };
-fn decodeSurface(vertex:WorldVertex)->DecodedSurface {
+fn decodeSurface(vertex:WorldVertex,surfaceCode:f32)->DecodedSurface {
     var v=vertex;
     var o : Surface;
-    let surfaceCode=round(255.*v.paint.a);
     var uvMaterial=vec3f(v.uv,timberMaterial(surfaceCode));
     o.normal=surfaceNormal(v.packedNormal);
     if(surfaceCode>=90. && surfaceCode<=92.){
@@ -612,7 +627,11 @@ fn decodeSurface(vertex:WorldVertex)->DecodedSurface {
 // Ground, buildings and individually authored vegetation have no placement,
 // scale or rig. Keep their positions independent of the prototype stream.
 fn worldSurface(v:WorldVertex)->Surface {
-    let data=decodeSurface(v);
+    return worldMaterial(v,round(255.*v.paint.a));
+}
+
+fn worldMaterial(v:WorldVertex,code:f32)->Surface {
+    let data=decodeSurface(v,code);
     var o=data.surface;
     let wind=vegetationPose(o.world,o.uvMaterial.xy,o.uvMaterial.z,data.bend,0.);
     o.world+=wind.delta;
@@ -623,7 +642,7 @@ fn worldSurface(v:WorldVertex)->Surface {
 }
 
 @vertex fn worldSurveyVertex(v:WorldVertex)->Surface {
-    var o=decodeSurface(v).surface;
+    var o=decodeSurface(v,round(255.*v.paint.a)).surface;
     if(scene.passInfo.x==11.){
         let q=beamSpace(o.world);
         let z=scene.passInfo.z*q.z+(scene.passInfo.w-scene.passInfo.z)*(q.z-.04)*(25./24.96);
@@ -643,8 +662,12 @@ fn firViewUv(frame:vec2f,rotation:f32)->vec2f {
 }
 
 fn transformSurface(inputVertex:Input, animated:bool)->Surface {
+    return transformMaterial(inputVertex,animated,round(255.*inputVertex.paint.a));
+}
+
+fn transformMaterial(inputVertex:Input,animated:bool,code:f32)->Surface {
     var v=inputVertex;
-    let data=decodeSurface(WorldVertex(v.position,v.packedNormal,v.uv,v.paint));
+    let data=decodeSurface(WorldVertex(v.position,v.packedNormal,v.uv,v.paint),code);
     var o=data.surface;
     v.position=o.world;
     var authoredNormal=o.normal;
@@ -671,7 +694,7 @@ fn transformSurface(inputVertex:Input, animated:bool)->Surface {
     }
     var rockPixels=0.;
     if(species==35. || species==36.){
-        rockPixels=v.placement.w*scene.hullState.w/max(.05,distance(v.placement.xyz,scene.eyeTime.xyz));
+        rockPixels=v.placement.w*scene.hullState.w/max(.05,distance(v.placement.xyz,scene.geometryEye.xyz));
         // Only the medium scans carry a second normal from ShoreStones.
         // Blend in model space before slope fitting, including the snow cap.
         if(species==36. && any(tint!=vec3f(1.))){
@@ -728,12 +751,12 @@ fn transformSurface(inputVertex:Input, animated:bool)->Surface {
     let onBoat=animated && (mat==7 || mat==11 || mat==23 || isCrew);
     o.tree=vec4f(0.);
     if(floorInstance){
-        let range=distance(v.placement.xyz,scene.eyeTime.xyz);
+        let range=distance(v.placement.xyz,scene.geometryEye.xyz);
         o.tree.w=select(smoothstep(29.,43.,range),smoothstep(40.,62.,range),meadow);
     }
     if(animated && mat==34){
         let centre=v.placement.xyz;
-        let eye=vec3f(scene.eyeTime.x,select(scene.eyeTime.y,-scene.eyeTime.y,scene.passInfo.x==1.),scene.eyeTime.z);
+        let eye=selectionEye();
         let dir=normalize(eye-centre);
         let right=normalize(vec3f(dir.z+.00001,0.,-dir.x));
         let up=cross(dir,right);
@@ -765,7 +788,7 @@ fn transformSurface(inputVertex:Input, animated:bool)->Surface {
     }
     if(firInstance){
         let center=v.placement.xyz+vec3f(0.,8.*v.placement.w,0.);
-        let treeEye=vec3f(scene.eyeTime.x,select(scene.eyeTime.y,-scene.eyeTime.y,scene.passInfo.x==1.),scene.eyeTime.z);
+        let treeEye=selectionEye();
         let range=max(1.,distance(treeEye,center));
         let height=16.*v.placement.w*scene.hullState.w/range;
         // In Full quality, looking down through a stand exposes its interior.
@@ -845,7 +868,7 @@ fn transformSurface(inputVertex:Input, animated:bool)->Surface {
         if(mat!=30.){normal.y-=dot(normal.xz,lean);}
     }
     if(mat>=37 && mat<=39){
-        let pixels=v.placement.w*scene.hullState.w/max(.05,distance(v.placement.xyz,scene.eyeTime.xyz));
+        let pixels=v.placement.w*scene.hullState.w/max(.05,distance(v.placement.xyz,scene.geometryEye.xyz));
         var detail=select(smoothstep(12.,25.,pixels),smoothstep(36.,66.,pixels),meadow);
         // In the first blend the middle shrub replaces the distant mesh.
         // In the second it gives way to the detailed shoots and fronds.
@@ -1037,11 +1060,11 @@ fn transformSurface(inputVertex:Input, animated:bool)->Surface {
     if((fir || (mat>=35. && mat<=39.)) && o.tree.x>0. && o.tree.x<1.){
         // A shared plane gives both meshes complementary coverage in object space.
         let centre=v.placement.xyz+vec3f(0.,select(0.,8.*v.placement.w,fir),0.);
-        let toEye=eyePosition()-centre;
+        let toEye=selectionEye()-centre;
         let range=max(1.,length(toEye));let facing=toEye/range;
         // Project camera right onto the shared plane. A world-up cross
         // product would spin the transition mask directly over a tree.
-        let across=vec3f(scene.viewProjection[0].x,scene.viewProjection[1].x,scene.viewProjection[2].x);
+        let across=scene.geometryRight.xyz;
         let right=normalize(across-facing*dot(across,facing));
         let offset=p-centre;
         let xy=vec2f(dot(offset,right),dot(offset,cross(facing,right)));
@@ -2470,11 +2493,184 @@ fn windGrain(uv:vec2f,dx:vec2f,dy:vec2f,drift:vec2f)->vec3f {
     return geologyGrain(uv,dx+correction.x*travel,dy+correction.y*travel);
 }
 
-fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
+// Finish the wave and wake calculations before the reflection and bed searches.
+// Only these optical weights have to survive both searches. Light still comes
+// from the actual refracted point, including the submerged edge of a breaker.
+struct WaterFoam {
+    beachShadow:f32, beachFace:f32, beachChalk:f32, beachLight:f32,
+    film:f32, trough:f32, aeration:f32, density:f32, milk:f32,
+    whitecaps:f32, surge:f32,
+};
+
+fn waveFoam(v:WaterSurface,px:vec3f,py:vec3f,depth:f32,footprint:f32,flow:RiverFlow,
+            surf:vec4f,bankWave:vec4f,offshore:vec2f,swellSlope:vec2f,windHeight:f32,windCrest:f32,
+            longSlope:vec2f,shortSlope:vec2f,warp:vec2f,ripple:vec2f,eddy:f32,
+            boatWave:vec3f,bubbles:f32,disturbed:f32)->WaterFoam {
+    let p=v.world;let t=scene.eyeTime.w;
+    let turn=mat2x2f(vec2f(.80,-.60),vec2f(.60,.80));
+    let wake=smoothstep(.032,.29,length(boatWave.yz));
+    var effect:WaterFoam;
+    // The foam front rides the deformed wave. Its leading edge is compact,
+    // then the spent roller leaves strands which drift back out to sea.
+    if(surf.w>.001 && surf.x<24. && depth>-.17 && footprint<1.57){
+        let runup=clamp(.5+.5*surf.z-.14*surf.y,0.,1.);
+        let advect=vec2f(.19*sin(.52*p.x+.7*t),.68*t+.47*surf.y);
+        let curl=vec2f(longSlope.y,-longSlope.x)+.4*shortSlope;
+        let wash=textureSampleGrad(geology,stoneSampler,(p.xz+advect+.53*curl)*.185,px.xz*.185,py.xz*.185).a;
+        let lace=textureSampleGrad(geology,stoneSampler,turn*(p.xz+.31*advect-.48*curl)*.59,
+                 turn*px.xz*.59,turn*py.xz*.59).a;
+        let mass=.60*wash+.40*lace;
+        let split=valueNoise(p.xz*.59+vec2f(.02,.36)*t);
+        let edge=.47*(split-.5)+.28*(mass-.5);
+        let front=surf.z-.13*surf.y+edge;
+        let roll=surf.z*.72+surf.y*.694+edge;
+        let boiling=smoothstep(.6,.99,front);
+        let trailing=smoothstep(.15,.95,roll)*(.17+.83*smoothstep(.32,.75,mass));
+        let energy=smoothstep(1.1,6.,surf.x)*(1.-smoothstep(13.+4.*split,20.+3.*split,surf.x));
+        let jet=energy*(boiling*(.35+.81*mass)+.67*trailing);
+        let backwash=1.-smoothstep(.20,1.06,depth+edge);
+        let run=1.-smoothstep(2.,9.,surf.x);
+        let streaks=smoothstep(.29,.79,mass+.16*split);
+        // The spent roller breaks into streaks and drains before the clear
+        // forward sheet. Don't trace the intersection with a ring of foam.
+        let spent=run*(.19+.81*backwash)*(.28*runup+.58*streaks);
+        let turbulence=jet+spent;
+        let density=smoothstep(.39,.84,mass+.25*turbulence+.25*edge);
+        let fade=surf.w*(1.-smoothstep(.16,1.57,footprint))*smoothstep(.028,.22,depth+.20*edge);
+        let chalk=clamp(turbulence*(.19+.86*density),0.,.996)*fade;
+        // Light shines through the face just ahead of the tumbling white edge.
+        let face=smoothstep(.0,.38,swellSlope.y)*energy*fade;
+        let shadow=energy*smoothstep(.44,.95,-surf.y)*.255;
+        effect.beachShadow=fade*shadow;
+        effect.beachFace=face;
+        effect.beachChalk=chalk;
+        effect.beachLight=.54+.71*mass+.13*boiling;
+    }
+    // Short, steep gravel shores. The front shears into ribbons behind the
+    // lip. Foam pools between impacts and wraps the refracted rock silhouettes.
+    if(bankWave.w>.001 && depth>-.09 && footprint<.85){
+        let range=bankWave.x;
+        let waveSin=bankWave.y;let waveCos=bankWave.z;
+        let turb=vec2f(longSlope.y,-longSlope.x)+.47*shortSlope;
+        // Water moves landward under the lip and back out in the trough.
+        // Reverse that orbital displacement when sampling the foam.
+        let orbit=offshore*(.56*waveSin-.17*waveCos);
+        let offset=vec2f(.13,-.09)*t+orbit;
+        let flakes=textureSampleGrad(geology,stoneSampler,(p.xz+offset+.62*turb)*.26,px.xz*.26,py.xz*.26).a;
+        let veins=textureSampleGrad(geology,stoneSampler,turn*(p.xz+1.13*orbit-.38*offset-.39*turb)*.87,
+                turn*px.xz*.87,turn*py.xz*.87).a;
+        let mass=.56*flakes+.44*veins;
+        let islands=valueNoise(p.xz*.96+.47*orbit+vec2f(.15,-.14)*t);
+        let edge=.52*(islands-.5)+.38*(mass-.5);
+        let lift=waveCos-.17*waveSin+edge;
+        let impact=smoothstep(.38,.94,waveCos+.55*waveSin+edge);
+        let crest=smoothstep(.66,1.03,lift)*(1.-smoothstep(1.85+islands,4.9+islands,range));
+        let aftermath=smoothstep(.23,.95,.47*waveCos+.88*waveSin+edge);
+        let shallows=1.-smoothstep(.10,.98,depth+edge);
+        let contact=(1.-smoothstep(.02,.25,depth+.21*edge))*smoothstep(-.07,.04,depth);
+        // Only the exposed, steep part of a wave can roll over in deep
+        // water. Shoals and protruding rocks break smaller crests locally.
+        let facing=smoothstep(-.86,.72,-dot(offshore,vec2f(.62,.78)));
+        let steep=smoothstep(.10,.38,length(swellSlope)+.46*max(0.,windHeight));
+        let activeFront=smoothstep(.09,.61,steep*(.42+.58*facing)+.48*shallows+.34*edge);
+        let wash=shallows*(.09+.41*impact+.14*waveSin)+contact*(.14+.36*islands);
+        let patches=smoothstep(.30,.77,mass+.32*edge);
+        let roller=.85*crest+.56*aftermath*patches*(1.-smoothstep(1.,3.,range));
+        let froth=min(1.12,wash+roller*activeFront*(.32+.68*patches));
+        let fade=bankWave.w*(1.-smoothstep(.11,.85,footprint))*smoothstep(-.09,.025,depth);
+        let lace=smoothstep(.39,.81,mass+.19*froth+.21*edge);
+        let density=fade*min(.98,froth*(.06+.98*lace));
+        let face=smoothstep(.08,.53,length(swellSlope))*(1.-smoothstep(3.,6.,range));
+        let aeration=fade*activeFront*(.06+.58*face+.21*aftermath)*smoothstep(.05,.70,depth);
+        // The thin edge is transparent over submerged cobbles. The trough just
+        // in front of the advancing foam is shaded by the raised lip.
+        let film=fade*(1.-smoothstep(.01,.14,depth));
+        let trough=smoothstep(.34,.97,-waveSin)*face;
+        effect.film=.69*film;
+        effect.trough=.32*fade*trough;
+        effect.aeration=aeration;
+        effect.density=density;
+        effect.milk=.37+.84*mass+.14*crest;
+    }
+    // Keep one exit for the foam result. On mobile GPUs, early returns here
+    // can increase the cost of the whole water fragment.
+    if((depth<.61+1.62*flow.weight && depth>-.085) || wake!=0. || bubbles!=0. || disturbed!=0. || windCrest!=0.){
+        let rising=smoothstep(-.10,.44,v.motion.x);
+        let shallows=(1.-smoothstep(.025,.61,max(0.,depth)))*smoothstep(-.085,.035,depth);
+        let breaker=shallows*(.26+.74*rising)*(.38+.62*smoothstep(-.14,.15,p.y))*(1.-surf.w)*(1.-bankWave.w)*(1.-flow.weight);
+        var surge=0.;
+        if(flow.weight>.001){
+            // Riffles form downstream of submerged obstructions. The shallow
+            // stretches supply bubbles to streaks that follow the same bends.
+            let stream=flow.uv-vec2f(0.,1.34*t);
+            let shoals=1.-smoothstep(.14,1.46,depth);
+            let streak=valueNoise(stream*vec2f(1.63,.54)+.51*warp);
+            let knots=valueNoise(stream*vec2f(3.45,1.72)+vec2f(streak*.86,.18*t));
+            let braid=smoothstep(.47,.83,.64*streak+.36*knots+.15*(rising-.5));
+            let tumble=smoothstep(.065,.23,length(swellSlope));
+            surge=flow.weight*smoothstep(-.025,.075,depth)*(.37+.63*tumble)
+                    *(braid*(.54*shoals+.73*eddy)+eddy*(.38+.63*knots));
+            surge=surge/(1.+.51*surge);
+        }
+        let entrained=disturbed+.67*bubbles+min(.19,.12*wake);
+        let activity=clamp(entrained+breaker*1.35+.54*windCrest+surge,0.,1.);
+        if(activity>0.){
+            var pattern=vec2f(0.);
+            if(flow.weight<1.){pattern=bubblePattern(p.xz+vec2f(.065,-.04)*t,activity);}
+            if(flow.weight>0.){
+                let lace=aeratedWater(p.xz+.091*ripple,flow,t,activity,footprint);
+                pattern=mix(pattern,lace,flow.weight);
+            }
+            if(entrained>.001){
+                // Carry small bubbles with the surface film. The coarser wake field
+                // measures the air supply and stays fixed as the boat turns.
+                let drift=p.xz+vec2f(.065,-.04)*t+.076*boatWave.yz;
+                let mass=textureSampleGrad(geology,stoneSampler,drift*.43,px.xz*.43,py.xz*.43).a;
+                let freckles=textureSampleGrad(geology,stoneSampler,turn*drift*1.72,
+                                             turn*px.xz*1.72,turn*py.xz*1.72).a;
+                let lace=.36*pattern.x+.35*mass+.29*freckles;
+                let density=.068+.70*smoothstep(.41,.72,lace+.115*activity);
+                pattern.x=mix(pattern.x,density,clamp(entrained/activity,0.,1.));
+            }
+            effect.whitecaps=activity*mix(pattern.x,.475,smoothstep(.028,.27,footprint));
+            effect.surge=surge*(.12+.29*pattern.y);
+        }
+    }
+    return effect;
+}
+
+// Entry points select the lighting path at compile time. A clear sky still
+// contributes reflected radiance, diffuse irradiance and direct sun glitter.
+const WATER_AMBIENT=0u;
+const WATER_CLEAR_SKY=1u;
+const WATER_FULL_LIGHT=2u;
+// Reuse the filtered wind slopes at the swell scale. The texture spans 5..100 cycles,
+// so 192 m covers roughly the same wavelengths as the analytic 2.35..36.5 m bands.
+// Rotate the dominant direction into the fetch and match mean square slope power
+// (0.01089 for the lake spectrum, 0.00882 for the wind texture).
+fn distantSwell(p:vec2f,dx:vec2f,dy:vec2f,exposure:f32)->RippleSample {
+    let axes=mat2x2f(vec2f(.690,-.724),vec2f(.724,.690));
+    // Bend the fetch across the basin to break up the tile grid. Include the
+    // warp in the footprint so compressed crests still choose the right mip.
+    let bend=mat2x2f(vec2f(.009,-.006),vec2f(.005,.011));
+    let phase=bend*p;
+    let uv=(axes*p)/192.+.115*sin(phase);
+    let slopeUV=.115*cos(phase);
+    let filterWidth=1.+smoothstep(4.,20.,max(length(dx),length(dy)));
+    let gx=(axes*dx)/192.+slopeUV*(bend*dx);
+    let gy=(axes*dy)/192.+slopeUV*(bend*dy);
+    let grain=textureSampleGrad(geology,stoneSampler,uv,gx*filterWidth,gy*filterWidth).rgb;
+    let slope=(grain.rg*255.-128.)/360.;
+    let gain=1.111*exposure;
+    let lost=max(0.,grain.b*.102-dot(slope,slope));
+    return RippleSample(gain*(transpose(axes)*slope),gain*gain*lost*rippleMoment(axes));
+}
+
+fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32,withScene:bool,lighting:u32)->vec3f {
+    let withLighting=lighting!=WATER_AMBIENT;
     let p=v.world;let t=scene.eyeTime.w;
     let view=normalize(scene.eyeTime.xyz-p);
     let footprint=max(length(px.xz),length(py.xz));
-    let boatWave=hullWave(p.xz);
     let fetch=fetchExposure(p.xz);
     var surf=v.surf;
     var bankWave=v.bankWave;
@@ -2483,7 +2679,12 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
     var offshore=v.motion.zw;
     var swellVariance=vec3f(0.);
     let pitch=v.normal.y;
-    if(pitch>.54){
+    // Zoom with the player. The observer is free to approach a remote lake without
+    // restarting its waves. Keep the full near field through the live bed survey.
+    let waveRange=max(BED_RANGE,.40*scene.hullState.w);
+    let distant=smoothstep(waveRange,2.2*waveRange,distance(p,scene.geometryEye.xyz));
+    let live=1.-distant;
+    if(pitch>.54 && live>0.){
         // Beyond the fine mesh, resolve crests against the pixel footprint instead of the
         // triangle size. Energy too fine for the pixel goes into the reflection lobe.
         let swell=windSurface(p.xz,t,fetch,0.,px.xz,py.xz);
@@ -2497,39 +2698,25 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
         bankWave=mix(bankWave,sampled.breaker,blend);
         offshore=mix(offshore,sampled.direction,blend);
     }
-    var slope=swellSlope+boatWave.yz;
-    // Two independently advected scales break up crests in gusts. Mips average both slopes
-    // and their squared length so unresolved detail widens the reflected sun at the horizon.
-    let turn=mat2x2f(vec2f(.80,-.60),vec2f(.60,.80));
-    let directionG=vec2f(.041,-.064+.05005*cos(.091*p.z));
-    let gustWidth=length(vec2f(dot(directionG,px.xz),dot(directionG,py.xz)));
-    let gust=.5+.5*(1.-smoothstep(0.72,2.66,gustWidth))*sin(dot(p.xz,vec2f(.041,-.064))-.27*t+.55*sin(.091*p.z));
-    // Wind blowing across the cove raises short ripples even where the headland shelters the swell.
-    let rippleExposure=sqrt(mix(.48,1.,fetch.x));
-    let lee=1.-smoothstep(.4,.82,fetch.x);
-    let wind=mix(select(.24,.59,scene.sunDirection.w>.25),select(.52,1.04,scene.sunDirection.w>.25),gust)*rippleExposure*(1.+.32*lee);
-    let warp=.19*p.y*vec2f(.8,-.45);
-    // A rising crest moves the intersection along the viewing ray.
-    // Limit the projection near a tangent, where the next crest takes over.
-    let speed=clamp(v.motion.x/max(.05,view.y-dot(view.xz,swellSlope)),-2.7,2.7);
-    let drag=.19*view.y*speed*vec2f(.8,-.45);
-    let broadDrift=vec2f(.83,.28)/10.7;
-    let fineDrift=vec2f(.42,.13)/4.3;
-    let broad=windGrain((p.xz+warp)/10.7-broadDrift*t,px.xz/10.7,py.xz/10.7,
-                        broadDrift-(view.xz*speed+drag)/10.7);
-    let fine=windGrain((turn*p.xz-warp)/4.3-fineDrift*t,turn*px.xz/4.3,turn*py.xz/4.3,
-                       fineDrift-(turn*view.xz*speed-drag)/4.3);
-    let longSlope=(broad.rg*255.-128.)/360.;
-    let shortSlope=(fine.rg*255.-128.)/360.;
-    let agitation=smoothstep(.035,.42,length(boatWave.yz));
-    let capillary=.64*wind+.42*agitation;
+    if(distant>0.){
+        let farWater=distantSwell(p.xz,px.xz,py.xz,fetch.x);
+        // The variance of the two slopes about their blended mean belongs in the
+        // reflection lobe. Otherwise the transition becomes a strip of calm water.
+        swellVariance=mix(swellVariance,farWater.variance,distant)
+                +live*distant*waveMoment(farWater.slope-swellSlope);
+        swellSlope=mix(swellSlope,farWater.slope,distant);
+        windHeight*=live;
+        surf.w*=live;
+        bankWave.w*=live;
+    }
     // Fade to the world-anchored height chart before the moving bed maps
     // end. From high flight the entire lake uses the same survey and no
     // per-pixel search through the local textures is needed.
     let detail=1.-smoothstep(.55*BED_RANGE,BED_RANGE,distance(p,scene.eyeTime.xyz));
-    let mapped=scene.debugLake.w>.5 && detail>0.;
+    let layers=select(vec4f(0.),scene.debugLake,withScene);
+    let mapped=layers.w>.5 && detail>0.;
     var surveyDepth=16.;
-    if(detail<1. && scene.debugLake.w>.5){
+    if(detail<1. && layers.w>.5){
         // Open patches skip the bank clip, but their shading needs the same
         // survey as their neighbours as the patch hierarchy changes.
         surveyDepth=clamp(-shoreY,0.,16.);
@@ -2539,8 +2726,46 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
     if(mapped){
         depth=mix(bedDepth(p)+p.y,p.y-shoreY,surf.w*(1.-smoothstep(.12,.55,abs(shoreY))));
     }
-    let flow=riverFlow(p.xz,t);
-    let stream=flow.uv-vec2f(0.,1.34*t);
+    // Sample after the bed lookup so the GPU needn't keep both ripple results
+    // live across its branches. Evaluate the gust and wake next to their uses.
+    // Two independently advected scales break up crests in gusts. Mips average both slopes
+    // and their squared length so unresolved detail widens the reflected sun at the horizon.
+    let turn=mat2x2f(vec2f(.80,-.60),vec2f(.60,.80));
+    let warp=.19*p.y*vec2f(.8,-.45);
+    // A rising crest moves the intersection along the viewing ray.
+    // Limit the projection near a tangent, where the next crest takes over.
+    let speed=clamp(v.motion.x/max(.05,view.y-dot(view.xz,swellSlope)),-2.7,2.7);
+    let drag=.19*view.y*speed*vec2f(.8,-.45);
+    let broadDrift=vec2f(.83,.28)/10.7;
+    let fineDrift=vec2f(.42,.13)/4.3;
+    // Preserve the unresolved energy of both small ripple scales without drifting
+    // and filtering either layer once their footprint is beyond the live range.
+    let mean=vec3f(128./255.,128./255.,.00882/.102);
+    var broad=mean;
+    var fine=mean;
+    if(live>0.){
+        broad=mix(mean,windGrain((p.xz+warp)/10.7-broadDrift*t,px.xz/10.7,py.xz/10.7,
+                        broadDrift-(view.xz*speed+drag)/10.7),live);
+        fine=mix(mean,windGrain((turn*p.xz-warp)/4.3-fineDrift*t,turn*px.xz/4.3,turn*py.xz/4.3,
+                       fineDrift-(turn*view.xz*speed-drag)/4.3),live);
+    }
+    let longSlope=(broad.rg*255.-128.)/360.;
+    let shortSlope=(fine.rg*255.-128.)/360.;
+    let directionG=vec2f(.041,-.064+.05005*cos(.091*p.z));
+    let gustWidth=length(vec2f(dot(directionG,px.xz),dot(directionG,py.xz)));
+    var gust=.5;
+    if(live>0.){gust+=.5*live*(1.-smoothstep(0.72,2.66,gustWidth))*sin(dot(p.xz,vec2f(.041,-.064))-.27*t+.55*sin(.091*p.z));}
+    // Wind blowing across the cove raises short ripples even where the headland shelters the swell.
+    let rippleExposure=sqrt(mix(.48,1.,fetch.x));
+    let lee=1.-smoothstep(.4,.82,fetch.x);
+    let wind=mix(select(.24,.59,scene.sunDirection.w>.25),select(.52,1.04,scene.sunDirection.w>.25),gust)*rippleExposure*(1.+.32*lee);
+    var boatWave=vec3f(0.);
+    if(withScene && live>0.){boatWave=live*hullWave(p.xz);}
+    var slope=swellSlope+boatWave.yz;
+    let agitation=smoothstep(.035,.42,length(boatWave.yz));
+    let capillary=.64*wind+.42*agitation;
+    var flow:RiverFlow;
+    if(live>0.){flow=riverFlow(p.xz,t);flow.weight*=live;}
     var ripple=wind*longSlope+capillary*transpose(turn)*shortSlope;
     let wideVar=wind*wind*max(0.,broad.b*.102-dot(longSlope,longSlope));
     let fineVar=capillary*capillary*max(0.,fine.b*.102-dot(shortSlope,shortSlope));
@@ -2574,15 +2799,14 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
     slope+=ripple;
     let moments=swellVariance+unresolved;
     let variance=moments.x+moments.z;
-    let wake=smoothstep(.032,.29,length(boatWave.yz));
     var bubbles=0.;
     let fieldUv=(p.xz-scene.wakeDomain.xy)*scene.wakeDomain.z;
-    if(scene.wakeDomain.w>=1. && all(abs(fieldUv-.5)<vec2f(.495))){
+    if(withScene && scene.wakeDomain.w>=1. && all(abs(fieldUv-.5)<vec2f(.495))){
         bubbles=textureSampleLevel(bark,barkSampler,vec2f((fieldUv.x+2.)/3.,fieldUv.y),0.).r;
     }
     var disturbed=0.;
     let boatRange=distance(p.xz,scene.boatPose.xy);
-    if(scene.debugLake.z>.5 && boatRange<15.){
+    if(layers.z>.5 && boatRange<15.){
         for(var i=0;i<8;i++){
             let impact=scene.paddleRipples[i];let age=impact.z;
             let offset=p.xz-impact.xy;let r=length(offset);
@@ -2603,13 +2827,25 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
         let across=vec2f(scene.boatPose.w,-scene.boatPose.z);
         slope+=across*sign(local.x)*bowWave*.12;
     }
+    // Only the high, steep downwind faces in exposed gusts begin to break.
+    let windCrest=smoothstep(.13,.36,windHeight)*smoothstep(.035,.15,-dot(swellSlope,vec2f(.62,.78)))
+                 *smoothstep(.42,.88,fetch.x)*smoothstep(.43,.85,gust)*(1.-smoothstep(.55,3.2,footprint));
+    var foamDepth=depth;
+    if(detail<1. && layers.w>.5){foamDepth=mix(max(.02,surveyDepth+p.y),depth,detail);}
+    var foam:WaterFoam;
+    if(live>0.){
+        foam=waveFoam(v,px,py,foamDepth,footprint,flow,surf,bankWave,offshore,swellSlope,windHeight,windCrest,
+                      longSlope,shortSlope,warp,ripple,eddy,boatWave,bubbles,disturbed);
+        foam.whitecaps*=live;
+        foam.surge*=live;
+    }
     // Contact with vertical timber bends the reflection and cuts off
     // diffuse skylight in the water column. Use the rolling hull and the
     // eight actual pile locations, including the overhang of the deck.
     var ambient=1.;
     var rim=vec2f(0.);
     var gap=2.;
-    if(scene.crew.y>.5 && boatRange<4.5){
+    if(withScene && scene.crew.y>.5 && boatRange<4.5){
         let q=hullPoint(p);
         let s=clamp(q.z/5.05+.5,0.,1.);
         let x=q.x-.11*(s-.5);
@@ -2643,7 +2879,7 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
         }
     }
     let deck=p.xz-PIER.xy;
-    if(scene.basinBedCenter.z>.5 && all(deck>vec2f(-2.)) && all(deck<PIER.zw+2.)){
+    if(withScene && scene.basinBedCenter.z>.5 && all(deck>vec2f(-2.)) && all(deck<PIER.zw+2.)){
         let halfSize=.5*PIER.zw;
         let distanceXZ=abs(deck-halfSize)-halfSize;
         let shadow=length(max(distanceXZ,vec2f(0.)))+min(0.,max(distanceXZ.x,distanceXZ.y));
@@ -2686,16 +2922,22 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
     let nextCos=sqrt(1.-(1.-second*second)/(1.333*1.333));
     let bounce=mix(waterReturn(second,nextCos),1.,horizon);
     var side=vec4f(0.);
-    if(scene.crew.y>.5 && scene.debugLake.y>0. && boatRange<3.2){
+    if(scene.crew.y>.5 && layers.y>0. && boatRange<3.2){
         side=sideReflection(p,reflectedRay);
     }
     var reflectedColor=side.rgb;
     if(side.a<1.){
-        reflectedColor=mix(mirrorRay(p,reflectedRay,footprint,variance),side.rgb,side.a);
+        if(withScene){
+            reflectedColor=mix(mirrorRay(p,reflectedRay,footprint,variance),side.rgb,side.a);
+        }else if(withLighting){
+            reflectedColor=panorama(reflectedRay,clamp(.48+1.65*log2(1.+footprint),.48,4.5));
+        }else{
+            reflectedColor=vec3f(.018,.025,.03);
+        }
     }
-    if(scene.debugLake.y>0. && scene.debugLake.y<1.){
+    if(layers.y>0. && layers.y<1.){
         let lod=clamp(.48+1.65*log2(1.+footprint),.48,4.5);
-        reflectedColor=mix(panorama(reflectedRay,lod),reflectedColor,scene.debugLake.y);
+        reflectedColor=mix(panorama(reflectedRay,lod),reflectedColor,layers.y);
     }
     let ray=refract(-view,n,1./1.333);
     var far=17.;
@@ -2735,11 +2977,10 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
         }
     }
     var bedSample=vec4f(.32,.31,.28,(1.+surveyDepth)/17.);
-    if(scene.debugLake.w<.5){bedSample=vec4f(.15,.18,.17,1.);}
+    if(layers.w<.5){bedSample=vec4f(.15,.18,.17,1.);}
     if(mapped){bedSample=mix(bedSample,submerged(p+ray*far),detail);}
-    if(detail<1. && scene.debugLake.w>.5){
+    if(detail<1. && layers.w>.5){
         let height=max(.02,surveyDepth+p.y);
-        depth=mix(height,depth,detail);
         far=mix(height/max(.5,-ray.y),far,detail);
     }
     let hit=p+ray*far;
@@ -2747,11 +2988,16 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
     // The cloud panorama is a single-level directional map. A cloud crossing
     // its pole must not change the lighting of the whole bed in one frame.
     var bottomLight=vec3f(.018,.025,.03);
-    if(scene.debugLight.x>.5){
+    if(withLighting && scene.debugLight.x>.5){
         bottomLight=select(vec3f(.49,.64,.82)*scene.exterior.rgb,skyIrradiance(vec3f(0.,1.,0.)),scene.sunRadiance.w>=0.);
     }
     let receiver=vec3f(hit.x,1.-17.*bedSample.a,hit.z);
-    let bottomSun=scene.sunRadiance.rgb*max(0.,sunlight().y)*bedSunlight(receiver)/PI;
+    var bottomSun=vec3f(0.);
+    if(withLighting){
+        var visibility=1.;
+        if(lighting==WATER_FULL_LIGHT){visibility=bedSunlight(receiver);}
+        bottomSun=scene.sunRadiance.rgb*max(0.,sunlight().y)*visibility/PI;
+    }
     let bedLighting=bottomLight*.50+bottomSun*exp(-max(0.,bedSample.a*17.-1.)*vec3f(.50,.22,.15));
     let cove=coveWater(p.xz)*(1.-scene.vegetation.x);
     // Meltwater changes the scattering colour, not the visibility of the
@@ -2789,7 +3035,7 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
         let lagoon=mix(mix(deep,aqua,shallow),litBed,through)*(1.-.57*reef);
         water=mix(water,lagoon,cove);
     }
-    if(scene.debugLake.x>.5 && distance(p.xz,scene.eyeTime.xz)<100.){
+    if(layers.x>.5 && distance(p.xz,scene.eyeTime.xz)<100.){
         // The fish pass already resolves long waves. Refract the remaining
         // small slopes at the interface. Apply the same warp on both sides
         // of each silhouette, even in pixels without a depth sample.
@@ -2819,144 +3065,32 @@ fn lake(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32)->vec3f {
         }
     }
     water*=mix(1.,ambient,scene.debugLight.z);
-    water=submergedTimber(p,ray,far,water,deep);
+    if(withScene){water=submergedTimber(p,ray,far,water,deep);}
     let f=bounce*waterReturn(clamp(dot(n,view),0.,1.),abs(dot(n,ray)));
     let rough=clamp(pow(.0013+variance*.54,.25),.19,.43);
     // Shorter capillary waves than the ripple atlas can represent
     // still contribute a small isotropic slope variance.
     let sparkle=min(3.,solarGlitter(sunSlope,moments+.00038*isotropic,view,sunlight()));
-    var sun=scene.sunRadiance.rgb*sparkle;
-    if(sparkle>.001){sun*=shadowAt(p,vec3f(0.,1.,0.));}
-    var surface=mix(water,reflectedColor,f)+sun+flashlight(p,n,view,vec3f(.009,.039,.045),0.,rough);
-    // Only the high, steep downwind faces in exposed gusts begin to break.
-    let windCrest=smoothstep(.13,.36,windHeight)*smoothstep(.035,.15,-dot(swellSlope,vec2f(.62,.78)))
-                 *smoothstep(.42,.88,fetch.x)*smoothstep(.43,.85,gust)*(1.-smoothstep(.55,3.2,footprint));
-    // The foam front rides the deformed wave. Its leading edge is compact,
-    // then the spent roller leaves strands which drift back out to sea.
-    if(surf.w>.001 && surf.x<24. && depth>-.17){
-        let runup=clamp(.5+.5*surf.z-.14*surf.y,0.,1.);
-        let advect=vec2f(.19*sin(.52*p.x+.7*t),.68*t+.47*surf.y);
-        let curl=vec2f(longSlope.y,-longSlope.x)+.4*shortSlope;
-        let wash=textureSampleGrad(geology,stoneSampler,(p.xz+advect+.53*curl)*.185,px.xz*.185,py.xz*.185).a;
-        let lace=textureSampleGrad(geology,stoneSampler,turn*(p.xz+.31*advect-.48*curl)*.59,
-                 turn*px.xz*.59,turn*py.xz*.59).a;
-        let mass=.60*wash+.40*lace;
-        let split=valueNoise(p.xz*.59+vec2f(.02,.36)*t);
-        let edge=.47*(split-.5)+.28*(mass-.5);
-        let front=surf.z-.13*surf.y+edge;
-        let roll=surf.z*.72+surf.y*.694+edge;
-        let boiling=smoothstep(.6,.99,front);
-        let trailing=smoothstep(.15,.95,roll)*(.17+.83*smoothstep(.32,.75,mass));
-        let energy=smoothstep(1.1,6.,surf.x)*(1.-smoothstep(13.+4.*split,20.+3.*split,surf.x));
-        let jet=energy*(boiling*(.35+.81*mass)+.67*trailing);
-        let backwash=1.-smoothstep(.20,1.06,depth+edge);
-        let run=1.-smoothstep(2.,9.,surf.x);
-        let streaks=smoothstep(.29,.79,mass+.16*split);
-        // The spent roller breaks into streaks and drains before the clear
-        // forward sheet. Don't trace the intersection with a ring of foam.
-        let spent=run*(.19+.81*backwash)*(.28*runup+.58*streaks);
-        let turbulence=jet+spent;
-        let density=smoothstep(.39,.84,mass+.25*turbulence+.25*edge);
-        let fade=surf.w*(1.-smoothstep(.16,1.57,footprint))*smoothstep(.028,.22,depth+.20*edge);
-        let chalk=clamp(turbulence*(.19+.86*density),0.,.996)*fade;
-        // Light shines through the face just ahead of the tumbling white edge.
-        let face=smoothstep(.0,.38,swellSlope.y)*energy*fade;
-        let shadow=energy*smoothstep(.44,.95,-surf.y)*.255;
-        surface=surface*(1.-fade*shadow)+face*vec3f(.013,.123,.105)*(bottomSun+bottomLight);
+    var sun=select(vec3f(0.),scene.sunRadiance.rgb*sparkle,withLighting);
+    if(lighting==WATER_FULL_LIGHT && sparkle>.001){sun*=shadowAt(p,vec3f(0.,1.,0.));}
+    var surface=mix(water,reflectedColor,f)+sun+select(vec3f(0.),flashlight(p,n,view,vec3f(.009,.039,.045),0.,rough),withScene);
+    if(foam.beachLight>0.){
+        surface=surface*(1.-foam.beachShadow)+foam.beachFace*vec3f(.013,.123,.105)*(bottomSun+bottomLight);
         let frothLight=(.37*scene.exterior.rgb+.39*bottomLight+.86*bottomSun);
-        let foamColor=vec3f(.74,.83,.88)*frothLight*(.54+.71*mass+.13*boiling);
-        surface=mix(surface,foamColor,chalk);
+        surface=mix(surface,vec3f(.74,.83,.88)*frothLight*foam.beachLight,foam.beachChalk);
     }
-    // Short, steep gravel shores. The front shears into ribbons behind the
-    // lip. Foam pools between impacts and wraps the refracted rock silhouettes.
-    if(bankWave.w>.001 && depth>-.12){
-        let range=bankWave.x;
-        let waveSin=bankWave.y;let waveCos=bankWave.z;
-        let turb=vec2f(longSlope.y,-longSlope.x)+.47*shortSlope;
-        // Water moves landward under the lip and back out in the trough.
-        // Reverse that orbital displacement when sampling the foam.
-        let orbit=offshore*(.56*waveSin-.17*waveCos);
-        let offset=vec2f(.13,-.09)*t+orbit;
-        let flakes=textureSampleGrad(geology,stoneSampler,(p.xz+offset+.62*turb)*.26,px.xz*.26,py.xz*.26).a;
-        let veins=textureSampleGrad(geology,stoneSampler,turn*(p.xz+1.13*orbit-.38*offset-.39*turb)*.87,
-                turn*px.xz*.87,turn*py.xz*.87).a;
-        let mass=.56*flakes+.44*veins;
-        let islands=valueNoise(p.xz*.96+.47*orbit+vec2f(.15,-.14)*t);
-        let edge=.52*(islands-.5)+.38*(mass-.5);
-        let lift=waveCos-.17*waveSin+edge;
-        let impact=smoothstep(.38,.94,waveCos+.55*waveSin+edge);
-        let crest=smoothstep(.66,1.03,lift)*(1.-smoothstep(1.85+islands,4.9+islands,range));
-        let aftermath=smoothstep(.23,.95,.47*waveCos+.88*waveSin+edge);
-        let shallows=1.-smoothstep(.10,.98,depth+edge);
-        let contact=(1.-smoothstep(.02,.25,depth+.21*edge))*smoothstep(-.07,.04,depth);
-        // Only the exposed, steep part of a wave can roll over in deep
-        // water. Shoals and protruding rocks break smaller crests locally.
-        let facing=smoothstep(-.86,.72,-dot(offshore,vec2f(.62,.78)));
-        let steep=smoothstep(.10,.38,length(swellSlope)+.46*max(0.,windHeight));
-        let activeFront=smoothstep(.09,.61,steep*(.42+.58*facing)+.48*shallows+.34*edge);
-        let wash=shallows*(.09+.41*impact+.14*waveSin)+contact*(.14+.36*islands);
-        let patches=smoothstep(.30,.77,mass+.32*edge);
-        let roller=.85*crest+.56*aftermath*patches*(1.-smoothstep(1.,3.,range));
-        let froth=min(1.12,wash+roller*activeFront*(.32+.68*patches));
-        let fade=bankWave.w*(1.-smoothstep(.11,.85,footprint))*smoothstep(-.09,.025,depth);
-        let lace=smoothstep(.39,.81,mass+.19*froth+.21*edge);
-        let density=fade*min(.98,froth*(.06+.98*lace));
+    if(foam.milk>0.){
         let skylight=scene.exterior.rgb*.49+bottomLight*.53;
         let radiance=skylight+(.52+.42*max(0.,dot(n,sunlight().xyz)))*bottomSun;
-        let face=smoothstep(.08,.53,length(swellSlope))*(1.-smoothstep(3.,6.,range));
-        let aeration=fade*activeFront*(.06+.58*face+.21*aftermath)*smoothstep(.05,.70,depth);
-        // The thin edge is transparent over submerged cobbles. The trough just
-        // in front of the advancing foam is shaded by the raised lip.
-        let film=fade*(1.-smoothstep(.01,.14,depth));
-        let trough=smoothstep(.34,.97,-waveSin)*face;
-        surface=mix(surface,linear(bedSample.rgb)*bedLighting*.62,.69*film);
-        surface=surface*(1.-.32*fade*trough)+vec3f(.008,.092,.085)*radiance*aeration;
-        let milk=vec3f(.77,.86,.88)*radiance*(.37+.84*mass+.14*crest);
-        surface=mix(surface,milk,density);
+        surface=mix(surface,linear(bedSample.rgb)*bedLighting*.62,foam.film);
+        surface=surface*(1.-foam.trough)+vec3f(.008,.092,.085)*radiance*foam.aeration;
+        surface=mix(surface,vec3f(.77,.86,.88)*radiance*foam.milk,foam.density);
     }
+    if(foam.whitecaps<=0. && foam.surge<=0.){return surface;}
     let shoal=max(cove,melt);
-    if((depth>=.61+1.62*flow.weight || depth<=-.085) && wake==0. && bubbles==0. && disturbed==0. && windCrest==0.){return surface;}
-    let rising=smoothstep(-.10,.44,v.motion.x);
-    let shallows=(1.-smoothstep(.025,.61,max(0.,depth)))*smoothstep(-.085,.035,depth);
-    let breaker=shallows*(.26+.74*rising)*(.38+.62*smoothstep(-.14,.15,p.y))*(1.-surf.w)*(1.-bankWave.w)*(1.-flow.weight);
-    var surge=0.;
-    if(flow.weight>.001){
-        // Riffles form downstream of submerged obstructions. The shallow
-        // stretches supply bubbles to streaks that follow the same bends.
-        let shoals=1.-smoothstep(.14,1.46,depth);
-        let streak=valueNoise(stream*vec2f(1.63,.54)+.51*warp);
-        let knots=valueNoise(stream*vec2f(3.45,1.72)+vec2f(streak*.86,.18*t));
-        let braid=smoothstep(.47,.83,.64*streak+.36*knots+.15*(rising-.5));
-        let tumble=smoothstep(.065,.23,length(swellSlope));
-        surge=flow.weight*smoothstep(-.025,.075,depth)*(.37+.63*tumble)
-                *(braid*(.54*shoals+.73*eddy)+eddy*(.38+.63*knots));
-        surge=surge/(1.+.51*surge);
-    }
-    let entrained=disturbed+.67*bubbles+min(.19,.12*wake);
-    let activity=clamp(entrained+breaker*1.35+.54*windCrest+surge,0.,1.);
-    if(activity<=0.){return surface;}
-    var pattern=vec2f(0.);
-    if(flow.weight<1.){pattern=bubblePattern(p.xz+vec2f(.065,-.04)*t,activity);}
-    if(flow.weight>0.){
-        let lace=aeratedWater(p.xz+.091*ripple,flow,t,activity,footprint);
-        pattern=mix(pattern,lace,flow.weight);
-    }
-    if(entrained>.001){
-        // Carry small bubbles with the surface film. The coarser wake field
-        // measures the air supply and stays fixed as the boat turns.
-        let drift=p.xz+vec2f(.065,-.04)*t+.076*boatWave.yz;
-        let mass=textureSampleGrad(geology,stoneSampler,drift*.43,px.xz*.43,py.xz*.43).a;
-        let freckles=textureSampleGrad(geology,stoneSampler,turn*drift*1.72,
-                                     turn*px.xz*1.72,turn*py.xz*1.72).a;
-        let lace=.36*pattern.x+.35*mass+.29*freckles;
-        let density=.068+.70*smoothstep(.41,.72,lace+.115*activity);
-        pattern.x=mix(pattern.x,density,clamp(entrained/activity,0.,1.));
-    }
-    let foam=activity*mix(pattern.x,.475,smoothstep(.028,.27,footprint));
     let whitewater=vec3f(.60,.71,.74)*((.45-.22*flow.weight)*scene.exterior.rgb+bottomLight*.41+bottomSun*.55);
-    let froth=clamp(foam*(.84+.53*cove-.26*melt)+surge*(.12+.29*pattern.y),0.,.96);
+    let froth=clamp(foam.whitecaps*(.84+.53*cove-.26*melt)+foam.surge,0.,.96);
     return mix(surface,whitewater*(1.+.43*shoal),froth);
-
 }
 // Integrated density across a finite three-dimensional volume. Wind shears older smoke downwind.
 fn plumeDensity(local:vec3f)->f32 {
@@ -3014,7 +3148,11 @@ fn grainFilter(size:vec2u,dx:vec2f,dy:vec2f)->GrainFilter {
     let lod=.5*log2(max(minor,major*footprint*footprint));
     return GrainFilter(axis*w,axis*footprint,dy*line.x-dx*line.y,lod,false);
 }
+// Per invocation. Only the two terrain entry points with anisotropic atlas samplers
+// opt in. Needle coverage and the other material atlases keep their own footprints.
+var<private> anisotropicGround:bool;
 fn geologyGrain(uv:vec2f,dx:vec2f,dy:vec2f)->vec3f {
+    if(anisotropicGround){return textureSampleGrad(geology,stoneSampler,uv,dx,dy).rgb;}
     let f=grainFilter(textureDimensions(geology,0),dx,dy);
     if(f.single){return textureSampleGrad(geology,stoneSampler,uv,dx,dy).rgb;}
     return .25*(textureSampleLevel(geology,stoneSampler,uv-.375*f.axis,f.lod).rgb+
@@ -3023,6 +3161,7 @@ fn geologyGrain(uv:vec2f,dx:vec2f,dy:vec2f)->vec3f {
                 textureSampleLevel(geology,stoneSampler,uv+.375*f.axis,f.lod).rgb);
 }
 fn floorMapGrain(uv:vec2f,dx:vec2f,dy:vec2f)->vec3f {
+    if(anisotropicGround){return textureSampleGrad(floorMap,floorSampler,uv,dx,dy).rgb;}
     let f=grainFilter(textureDimensions(floorMap,0),dx,dy);
     if(f.single){return textureSampleGrad(floorMap,floorSampler,uv,dx,dy).rgb;}
     return .25*(textureSampleLevel(floorMap,floorSampler,uv-.375*f.axis,f.lod).rgb+
@@ -3402,6 +3541,7 @@ fn firCard(v:Surface)->FirCard {
     return FirCard(v.clip,v.world,v.normal,v.uvMaterial.xy,v.tint,v.lodPlane,v.tree,v.inclination,v.crownUv);
 }
 @vertex fn cardVertex(v:Input)->FirCard { return firCard(transformSurface(v,false)); }
+@vertex fn fixedCardVertex(v:Input)->FirCard { return firCard(transformMaterial(v,false,30.)); }
 
 struct Crown { leaf:vec4f, normal:vec3f, world:vec3f };
 fn sampleCrown(v:FirCard,dx:vec2f,dy:vec2f)->Crown{
@@ -3536,6 +3676,12 @@ fn foliageAir(world:vec3f,lit:vec3f)->vec3f{
 fn needleCutoff(p:vec3f)->f32{
     return mix(.355,.195,smoothstep(11.,44.,distance(eyePosition(),p)));
 }
+fn treeColor(color:vec4f,card:bool)->vec4f {
+    if(scene.treeTint==0.){return color;}
+    let ink=select(vec3f(.022,1.,.82),vec3f(1.85,.59,.055),card);
+    let light=clamp(dot(color.rgb,vec3f(.25,.54,.21)),0.,1.5);
+    return vec4f(ink*(.16+.46*light),color.a);
+}
 // Landing boughs use the same samples in the opaque and translucent passes.
 // Only the Full main view draws the narrow band of fractional leaf edges.
 const BOUGH_LOW=.083;
@@ -3625,7 +3771,7 @@ fn grassSurface(v:Input)->GrassSurface {
     // Fade the last subpixel fans into the supporting triangle before the
     // visibility cutoff in ForestStands. Collapse the footprint as well so a
     // flattened fan cannot flicker against the soil at grazing angles.
-    let range=distance(eyePosition(),v.placement.xyz);
+    let range=distance(selectionEye(),v.placement.xyz);
     let reach=select(select(2.,1.52,scene.passInfo.x==1.)*scene.hullState.w*(.88+.038*v.rotation.x),
             13.4+3.54*v.placement.w,v.rotation.x<0.);
     let height=1.-smoothstep(.71*reach,reach,range);
@@ -3697,31 +3843,37 @@ const SEDGE_DISTANT:f32=.29;
 fn sedgeEdgeWeight(world:vec3f)->f32 {
     return 1.-smoothstep(3.,6.,distance(world,scene.eyeTime.xyz));
 }
+fn panicle(v:Input)->bool {
+    return round(255.*v.paint.a)==46. && v.rotation.x<0.;
+}
+fn panicleSurface(v:Input,inspect:bool)->Surface {
+    // Panicles store the cross section axis as a normal and signed
+    // half-width in centimetres around U=1. Bend their centre line once
+    // and integrate the projected width of the stalk over a pixel.
+    var shoot=v;
+    let side=(v.uv.x-1.)*.01;
+    shoot.position-=surfaceNormal(v.packedNormal)*side;
+    let hair=grassSurface(shoot);
+    let width=side*v.placement.w*hair.tuftScale;
+    var o:Surface;
+    let centre=hair.world;
+    let eye=normalize(selectionEye()-centre);
+    let axis=centre-v.placement.xyz;
+    let tangent=vec3f(axis.x,max(.035,axis.y),axis.z);
+    let across=normalize(cross(tangent,eye)+vec3f(.000001,0.,0.));
+    let depth=select(hair.clip.w,dot(centre-scene.geometryEye.xyz,scene.torch.xyz),scene.geometryEye.w>.5);
+    let pixel=max(.00001,abs(depth)/scene.hullState.w);
+    let reach=sign(width)*(abs(width)+.5*pixel);
+    // The material shades the centre line. The inspector needs the expanded edge.
+    o.world=select(centre,centre+across*reach,inspect);
+    o.clip=scene.viewProjection*vec4f(centre+across*reach,1.);
+    o.uvMaterial=vec3f(reach/pixel,abs(width)/pixel,46.);
+    o.tint=hair.pigment*vec3f(1.20,1.12,1.03);
+    o.normal=normalize(vec3f(eye.x,.41,eye.z)+.36*hair.normal);
+    return o;
+}
 @vertex fn sedgeVertex(v:Input)->Surface {
-    if(round(255.*v.paint.a)==46. && v.rotation.x<0.){
-        // Panicles store the cross section axis as a normal and signed
-        // half-width in centimetres around U=1. Bend their centre line once
-        // and integrate the projected width of the stalk over a pixel.
-        var shoot=v;
-        let side=(v.uv.x-1.)*.01;
-        shoot.position-=surfaceNormal(v.packedNormal)*side;
-        let hair=grassSurface(shoot);
-        let width=side*v.placement.w*hair.tuftScale;
-        var o:Surface;
-        let centre=hair.world;
-        let eye=normalize(eyePosition()-centre);
-        let axis=centre-v.placement.xyz;
-        let tangent=vec3f(axis.x,max(.035,axis.y),axis.z);
-        let across=normalize(cross(tangent,eye)+vec3f(.000001,0.,0.));
-        let pixel=max(.00001,abs(hair.clip.w)/scene.hullState.w);
-        let reach=sign(width)*(abs(width)+.5*pixel);
-        o.world=centre;
-        o.clip=scene.viewProjection*vec4f(centre+across*reach,1.);
-        o.uvMaterial=vec3f(reach/pixel,abs(width)/pixel,46.);
-        o.tint=hair.pigment*vec3f(1.20,1.12,1.03);
-        o.normal=normalize(vec3f(eye.x,.41,eye.z)+.36*hair.normal);
-        return o;
-    }
+    if(panicle(v)){return panicleSurface(v,false);}
     return sedgeLight(transformSurface(v,false),v.uv.x);
 }
 @vertex fn worldSedgeVertex(v:WorldVertex)->Surface { return sedgeLight(worldSurface(v),v.uv.x); }
@@ -3769,7 +3921,7 @@ fn sedgeColor(v:Surface,leaf:vec3f)->vec3f {
         if(leaf.a<=BOUGH_LOW || leaf.a>=edge || insideCabin(v.world)){discard;return vec4f(0.);}
         let tint=v.tint*leaf.rgb*vec3f(.90,.96,.90);
         let color=foliageLight(v.world,normalize(v.normal),linear(tint),0.,true);
-        return vec4f(color.rgb,coverage*(leaf.a-BOUGH_LOW)/(edge-BOUGH_LOW));
+        return treeColor(vec4f(color.rgb,coverage*(leaf.a-BOUGH_LOW)/(edge-BOUGH_LOW)),false);
     }
     let leaf=plantTexel(uv,dx,dy);
     let weight=sedgeEdgeWeight(v.world);
@@ -3808,7 +3960,7 @@ fn firRadiance(world:vec3f,normal:vec3f,pigment:vec3f)->vec4f {
     if(insideCabin(v.world) || lodNoise(v.lodPlane)>=v.tree.x || (scene.passInfo.x==1. && v.world.y < -.015)){discard;return vec4f(0.);}
     let crown=sampleCrown(v,dx,dy);
     if(crown.leaf.a==0.){discard;return vec4f(0.);}
-    return firRadiance(crown.world,crown.normal,crown.leaf.rgb*v.tint);
+    return treeColor(firRadiance(crown.world,crown.normal,crown.leaf.rgb*v.tint),true);
 }
 
 @fragment fn crownFragment(v:Surface)->@location(0) vec4f {
@@ -3819,7 +3971,7 @@ fn firRadiance(world:vec3f,normal:vec3f,pigment:vec3f)->vec4f {
     let leaf=boughTexel(v.world,uv,dx,dy,coverage);
     let threshold=needleCutoff(v.world);
     if(leaf.a<mix(threshold,BOUGH_OPAQUE,coverage)){discard;return vec4f(0.);}
-    return firRadiance(v.world,normalize(v.normal),v.tint*leaf.rgb*vec3f(.90,.96,.90));
+    return treeColor(firRadiance(v.world,normalize(v.normal),v.tint*leaf.rgb*vec3f(.90,.96,.90)),false);
 }
 
 fn wildlifeCoverage(v:Surface,mat:f32){
@@ -5118,7 +5270,9 @@ fn shade(raw:f32,v:Surface,shift:MaterialOffset,px:vec3f,py:vec3f,gx:vec4f,gy:ve
             forestSun=mix(forestSun,1.,fresh);
         }
     }
-    return lightSurface(v,mat,GroundSample(base,n,rough,occlusion,forestSun),metal,unfinishedWood,floorLight,vec3f(0.),frost);
+    let lit=lightSurface(v,mat,GroundSample(base,n,rough,occlusion,forestSun),metal,unfinishedWood,floorLight,vec3f(0.),frost);
+    if(raw==13. || raw==32.){return treeColor(lit,false);}
+    return lit;
 }
 
 // The flashlight shadow receiver reads linear depth from RG. The spare
@@ -5352,10 +5506,20 @@ fn sceneColorAt(v:Surface,shift:MaterialOffset,landscape:bool)->vec4f {
     return encodeSurface(v,shade(raw,v,shift,px,py,gx,gy,SHORE_OBJECTS),underwater);
 }
 
+// Opaque island, dock and basin only. Leave cutouts to the color pass.
+@fragment fn bankDepthFragment(v:Surface)->@location(0) vec4f {
+    let mat=sceneryMaterial(floor(v.uvMaterial.z+.5));
+    if(mat==4. || mat==9. || (submergedSurface(v) && hiddenBed(v))){discard;}
+    if(scene.passInfo.x>.5 && v.world.y<-.015){discard;}
+    if(mat==2. && scene.surfaceRelief.w>0. && ridgeWindow(v.world.xz)>0.
+        && ridgeDistance(distance(eyePosition(),v.world))>0.){discard;}
+    return vec4f(0.);
+}
+
 // The local terrain grid contains only island earth. The mountain batch
 // holds the elevation survey and its banks. Keep the optional parallax
 // path general so it can also shade dock granite and other static props.
-@fragment fn terrainFragment(v:Surface)->@location(0) vec4f {
+fn islandSurface(v:Surface)->vec4f {
     let px=dpdx(v.world);let py=dpdy(v.world);
     let dx=dpdx(v.uvMaterial.xy);let dy=dpdy(v.uvMaterial.xy);
     let mat=2.;
@@ -5366,13 +5530,31 @@ fn sceneColorAt(v:Surface,shift:MaterialOffset,landscape:bool)->vec4f {
     return encodeSurface(v,terrainColor(v,MaterialOffset(),px,py,mat,dx,dy),underwater);
 }
 
-@fragment fn basinFragment(v:Surface)->@location(0) vec4f {
+fn basinSurface(v:Surface)->vec4f {
     let px=dpdx(v.world);let py=dpdy(v.world);
     let dx=dpdx(v.uvMaterial.xy);let dy=dpdy(v.uvMaterial.xy);
     let mat=select(17.,12.,v.uvMaterial.z<14.5);
     let underwater=submergedSurface(v);
     if(underwater && hiddenBed(v)){discard;return vec4f(0.);}
     return encodeSurface(v,terrainColor(v,MaterialOffset(),px,py,mat,dx,dy),underwater);
+}
+
+@fragment fn terrainFragment(v:Surface)->@location(0) vec4f {
+    return islandSurface(v);
+}
+
+@fragment fn basinFragment(v:Surface)->@location(0) vec4f {
+    return basinSurface(v);
+}
+
+@fragment fn anisotropicTerrainFragment(v:Surface)->@location(0) vec4f {
+    anisotropicGround=true;
+    return islandSurface(v);
+}
+
+@fragment fn anisotropicBasinFragment(v:Surface)->@location(0) vec4f {
+    anisotropicGround=true;
+    return basinSurface(v);
 }
 
 @fragment fn fragmentMain(v:Surface)->@location(0) vec4f {
@@ -5405,13 +5587,24 @@ fn parallaxShift(v:Surface)->MaterialOffset {
 }
 fn waveSurface(position:vec3f,odd:vec2f,patchInfo:vec4f,lod:vec2f)->WaterSurface {
     var o:WaterSurface;
-    let merged=waterPatchVertex(position.xz,odd,patchInfo,lod.x,scene.eyeTime.xz);
+    let merged=waterPatchVertex(position.xz,odd,patchInfo,lod.x,scene.geometryEye.xz);
     let xz=merged.xy;
     let spacing=merged.z;
+    o.bank=lod.y;
+    // Use the merged pitch on both sides of a shared edge. It follows the player,
+    // including in the detached view. Water colour and depth use this same surface.
+    if(spacing>=FLAT_SPACING){
+        o.world=vec3f(xz.x,0.,xz.y);
+        o.normal=vec3f(0.,spacing,0.);
+        o.clip=scene.viewProjection*vec4f(o.world,1.);
+        return o;
+    }
     let swell=windSurface(xz,scene.eyeTime.w,fetchExposure(xz),spacing,vec2f(0.),vec2f(0.));
     let sampled=bankSurface(xz,scene.eyeTime.w,spacing,swell);
     let waves=sampled.wind;
-    var height=waves.height+hullWave(xz).x*(1.-smoothstep(.55,1.8,spacing));
+    let displacement=1.-smoothstep(.75*FLAT_SPACING,FLAT_SPACING,spacing);
+    var height=waves.height*displacement;
+    if(spacing<1.8){height+=hullWave(xz).x*(1.-smoothstep(.55,1.8,spacing));}
     var gradient=waves.slope;
     if(spacing<.055){
         // At the lens the short wind ripples have a silhouette. Filter
@@ -5428,8 +5621,7 @@ fn waveSurface(position:vec3f,odd:vec2f,patchInfo:vec4f,lod:vec2f)->WaterSurface
     o.world=vec3f(xz.x,height,xz.y);
     // Carry the actual world-space sampling pitch, including the merge interval.
     o.normal=vec3f(-gradient.x,spacing,-gradient.y);
-    o.motion=vec4f(waves.velocity,waves.height,sampled.direction);
-    o.bank=lod.y;
+    o.motion=vec4f(waves.velocity*displacement,waves.height,sampled.direction);
     o.surf=waves.surf;
     o.bankWave=sampled.breaker;
     o.clip=scene.viewProjection*vec4f(o.world,1.);
@@ -5442,16 +5634,57 @@ struct WirePixel {
     @location(1) corner:vec3f,
 };
 
-// Wireframe reuses the otherwise idle relief parameters for the vertex path,
-// the submitted mesh level and the fill/edge phase, respectively.
-@vertex fn wireVertex(v:Input,@builtin(vertex_index) id:u32)->WirePixel {
+// The player still controls wind, impostor selection, card facing and patch merging.
+// In the inspector only the final projection changes. Preserve the shader's explicit
+// rejection of zero-coverage instances, but allow offscreen submissions to be seen.
+fn inspectClip(world:vec3f,player:vec4f)->vec4f {
+    if(scene.surfaceRelief.w==0. || all(player==vec4f(2.,2.,2.,1.))){return player;}
+    return scene.cloudProjection*vec4f(world,1.);
+}
+
+// Relief parameters are idle here. They carry vertex path, mesh level, edge phase
+// and display mode (0 live wireframe, 1 frozen wireframe, 2 frozen solids).
+@vertex fn wireVertex(v:Input,@builtin(vertex_index) id:u32,@builtin(instance_index) segment:u32)->WirePixel {
     var o:WirePixel;
     o.corner=vec3f(0.);
     let path=scene.surfaceRelief.x;
+    if(path==5.){
+        // An instanced strip per frustum segment, with constant screen thickness.
+        // Clip against the observer's near plane before expanding the strip.
+        // The sign handles both forward and reversed depth, including GL's -1 near plane.
+        var a=scene.cloudProjection*vec4f(v.placement.xyz,1.);
+        var b=scene.cloudProjection*vec4f(v.placement.w,v.rotation,1.);
+        let near=scene.passInfo.z;
+        let axis=scene.passInfo.w-near;
+        let da=(a.z-near*a.w)*axis;
+        let db=(b.z-near*b.w)*axis;
+        if(max(da,db)<=0.){o.clip=vec4f(2.,2.,2.,1.);o.color=vec3f(0.);return o;}
+        if(da<0.){a=mix(a,b,da/(da-db));}
+        if(db<0.){b=mix(b,a,db/(db-da));}
+        let start=a.xy/a.w;
+        let end=b.xy/b.w;
+        let pixel=scene.surfaceRelief.yz;
+        let d=(end-start)/pixel;
+        let normal=vec2f(-d.y,d.x)*inverseSqrt(max(.00001,dot(d,d)));
+        let guide=segment>=15u;
+        let endpoint=select(a,b,v.position.x>.5);
+        let offset=normal*pixel*v.position.y*select(1.,.62,guide);
+        // Only offset x and y. The actual segment depth intersects the scene.
+        o.clip=vec4f(endpoint.xy+offset*endpoint.w,endpoint.zw);
+        o.color=select(vec3f(3.2,.025,.085),vec3f(2.8,2.5,.85),segment>=12u);
+        if(guide){o.color=vec3f(2.8,.58,.14);}
+        // Recover screen-linear edge coverage after perspective interpolation.
+        o.corner=vec3f(v.position.y,1.,0.)*endpoint.w;
+        return o;
+    }
     var ink=vec3f(.68,.84,.94);
+    var shade=1.;
+    var card=false;
     if(path==4.){
         // Direct triangle lists always start at a multiple of three, including LOD subranges.
-        o.clip=worldSurface(WorldVertex(v.position,v.packedNormal,v.uv,v.paint)).clip;
+        let surface=worldSurface(WorldVertex(v.position,v.packedNormal,v.uv,v.paint));
+        o.clip=inspectClip(surface.world,surface.clip);
+        shade=.35+.65*abs(surface.normal.y);
         // Pages have at most 65535 vertices. Float modulo is exact here and avoids
         // the integer mix helper emitted for unsigned remainder on GLSL ES 3.00.
         let i=f32(id)%3.;
@@ -5459,22 +5692,40 @@ struct WirePixel {
         else if(i<2.){o.corner.y=1.;}
         else{o.corner.z=1.;}
     }else if(path==3.){
-        o.clip=waveSurface(v.position,v.uv,v.placement,v.rotation).clip;
+        let wave=waveSurface(v.position,v.uv,v.placement,v.rotation);
+        o.clip=inspectClip(wave.world,wave.clip);
         ink=mix(vec3f(.015,.84,1.23),vec3f(.035,.14,.90),smoothstep(-1.,5.,log2(v.placement.y)));
     }else if(path==2.){
-        o.clip=grassSurface(v).clip;
+        let blade=grassSurface(v);
+        o.clip=inspectClip(blade.world,blade.clip);
         ink=vec3f(.105,.51,.16);
+    }else if(path==6. && panicle(v)){
+        // Panicles have packed ground slopes in the rotation fields. Using them
+        // as a mesh rotation would stretch a centimetre-wide stalk across the lake.
+        let stalk=panicleSurface(v,true);
+        o.clip=inspectClip(stalk.world,stalk.clip);
+        ink=vec3f(.50,.62,.17);
     }else{
         let surface=transformSurface(v,path==1.);
-        o.clip=surface.clip;
+        o.clip=inspectClip(surface.world,surface.clip);
+        shade=.4+.6*abs(dot(surface.normal,vec3f(.36,.8,.48)));
         let mat=round(surface.uvMaterial.z);
         if(mat==4. || mat==9. || mat==31. || mat==32.){ink=vec3f(.105,.51,.16);}
+        if(scene.surfaceRelief.w>.5){
+            if(mat==4. || mat==13. || mat==31. || mat==32.){ink=vec3f(.035,.98,.58);}
+            card=mat==30.;
+            if(card){ink=vec3f(1.6,.62,.08);shade=1.;}
+        }
     }
-    if(scene.surfaceRelief.y>.5){
+    if(scene.surfaceRelief.y>.5 && !card){
         ink=vec3f(1.37,.34,.028);
         if(scene.surfaceRelief.y>1.5){ink=mix(vec3f(1.13,.16,.022),vec3f(.7,.035,.012),(scene.surfaceRelief.y-2.)*.5);}
+        // Keep amber exclusive to texture trees when comparing levels from above.
+        if(scene.surfaceRelief.w>.5){ink=mix(vec3f(.92,.42,1.4),vec3f(.25,.08,.65),clamp((scene.surfaceRelief.y-1.)*.33,0.,1.));}
     }
-    if(path==4.){
+    if(scene.surfaceRelief.w>1.5){
+        o.color=ink*shade*mix(.9,.3,smoothstep(8.,340.,o.clip.w));
+    }else if(path==4.){
         o.color=ink*mix(1.,.28,smoothstep(10.,160.,o.clip.w));
     }else if(scene.surfaceRelief.z>.5){
         // Constant clip-space bias decays with distance after division by w.
@@ -5488,7 +5739,10 @@ struct WirePixel {
 
 @fragment fn wireFragment(v:WirePixel)->@location(0) vec4f {
     let width=max(fwidth(v.corner),vec3f(.000001));
-    if(scene.surfaceRelief.x==4.){
+    if(scene.surfaceRelief.x==5.){
+        return vec4f(mix(v.color,vec3f(.009,.003,.008),smoothstep(.44,.79,abs(v.corner.x/v.corner.y))),1.);
+    }
+    if(scene.surfaceRelief.x==4. && scene.surfaceRelief.w<1.5){
         let face=smoothstep(vec3f(.1),vec3f(.95),v.corner/width);
         return vec4f(mix(v.color,vec3f(.005,.009,.014),min(face.x,min(face.y,face.z))),1.);
     }
@@ -5631,18 +5885,17 @@ const MAX_SHEET_DEPTH:f32=.155;
     return vec4f(0.);
 }
 
-@fragment fn waterFragment(v:WaterSurface)->@location(0) vec4f {
-    let px=dpdx(v.world);let py=dpdy(v.world);
-    if(insideCanoe(v.world)){discard;return vec4f(0.);}
+// The near plane can cross a wave. Both variants use the same clipping and film coverage.
+fn waterContact(v:WaterSurface,px:vec3f,py:vec3f,dive:f32)->vec2f {
+    if(insideCanoe(v.world)){return vec2f(0.,1.);}
     var shoreY=-17.;
     if(v.bank>.5){
         shoreY=shoreline(v.world.xz);
         // Cover the edge texel of the lower-resolution terrain capture.
         // Dry ground still wins its own depth test.
         let margin=select(.09,clamp(max(length(px.xz),length(py.xz)),.09,6.),scene.vegetation.w==0.);
-        if(shoreY>v.world.y+margin){discard;return vec4f(0.);}
+        if(shoreY>v.world.y+margin){return vec2f(0.,1.);}
     }
-    var dive=immersion();
     // Resolve a thin film over the visible grains and stones before the
     // refracted bed takes over. The terrain still wins the dry depth test.
     var sheet=0.;
@@ -5650,8 +5903,53 @@ const MAX_SHEET_DEPTH:f32=.155;
         let nearby=1.-smoothstep(.5*SHEET_RANGE,SHEET_RANGE,distance(v.world,scene.eyeTime.xyz));
         let thickness=mix(.113,MAX_SHEET_DEPTH,v.surf.w);
         sheet=nearby*(1.-dive)*(1.-smoothstep(.004,thickness,v.world.y-shoreY));
-        if(sheet>=1.){discard;return vec4f(0.);}
     }
+    return vec2f(shoreY,sheet);
+}
+
+fn waterInAir(v:WaterSurface,px:vec3f,py:vec3f,shoreY:f32,withScene:bool,lighting:u32)->vec3f {
+    var air=vec4f(v.tint,v.inclination);
+    // At lake level the fine nearby patches resolve the short paths, and grazing paths
+    // average many columns. From above, a far triangle can span an entire wisp.
+    let resolve=smoothstep(5.,20.,scene.eyeTime.y)*smoothstep(60.,125.,length(v.world.xz-scene.eyeTime.xz));
+    if(lighting==WATER_FULL_LIGHT && resolve>0. && scene.atmosphere.x>.5){air=mix(air,lakeAir(v.world),resolve);}
+    let surface=lake(v,px,py,shoreY,withScene,lighting);
+    if(lighting!=WATER_FULL_LIGHT){return surface;}
+    return withViewCloud(surface*air.a+air.rgb,v.world);
+}
+
+// Avoid carrying underwater ray intersection and scattering state on every dry view.
+fn exposedWater(v:WaterSurface,withScene:bool,lighting:u32)->vec4f {
+    let px=dpdx(v.world);let py=dpdy(v.world);
+    let contact=waterContact(v,px,py,0.);
+    if(contact.y>=1.){discard;return vec4f(0.);}
+    return vec4f(waterInAir(v,px,py,contact.x,withScene,lighting),1.-contact.y);
+}
+
+// Select from the live water inputs. Literal arguments let the driver drop unused
+// ray marches and contact state without changing waves, filtering, foam or coverage.
+@fragment fn exposedWaterFragment(v:WaterSurface)->@location(0) vec4f {
+    return exposedWater(v,true,WATER_FULL_LIGHT);
+}
+
+@fragment fn openWaterFragment(v:WaterSurface)->@location(0) vec4f {
+    return exposedWater(v,false,WATER_FULL_LIGHT);
+}
+
+@fragment fn ambientWaterFragment(v:WaterSurface)->@location(0) vec4f {
+    return exposedWater(v,false,WATER_AMBIENT);
+}
+
+@fragment fn clearSkyWaterFragment(v:WaterSurface)->@location(0) vec4f {
+    return exposedWater(v,false,WATER_CLEAR_SKY);
+}
+
+@fragment fn waterFragment(v:WaterSurface)->@location(0) vec4f {
+    let px=dpdx(v.world);let py=dpdy(v.world);
+    var dive=immersion();
+    let contact=waterContact(v,px,py,dive);
+    var sheet=contact.y;
+    if(sheet>=1.){discard;return vec4f(0.);}
     var below=vec3f(0.);
     if(dive>0.){
         if(dive<1.){
@@ -5666,11 +5964,6 @@ const MAX_SHEET_DEPTH:f32=.155;
         below=underside(v,px,py);
         if(dive==1.){return vec4f(below,1.-sheet);}
     }
-    var air=vec4f(v.tint,v.inclination);
-    // At lake level the fine nearby patches resolve the short paths, and grazing paths
-    // average many columns. From above, a far triangle can span an entire wisp.
-    let resolve=smoothstep(5.,20.,scene.eyeTime.y)*smoothstep(60.,125.,length(v.world.xz-scene.eyeTime.xz));
-    if(resolve>0. && scene.atmosphere.x>.5){air=mix(air,lakeAir(v.world),resolve);}
-    let surface=withViewCloud(lake(v,px,py,shoreY)*air.a+air.rgb,v.world);
+    let surface=waterInAir(v,px,py,contact.x,true,WATER_FULL_LIGHT);
     return vec4f(mix(surface,below,dive),1.-sheet);
 }

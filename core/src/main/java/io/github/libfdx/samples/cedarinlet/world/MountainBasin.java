@@ -74,8 +74,8 @@ public final class MountainBasin {
                 int a = row * SAMPLES + col, b = a + 1, c = b + SAMPLES, d = a + SAMPLES;
                 int cell = row * (SAMPLES - 1) + col;
                 double low = Math.min(Math.min(ground[a].y(), ground[b].y()), Math.min(ground[c].y(), ground[d].y()));
-                forest.basin.cell(row, col, ridges.minimum(cell, low));
                 if (InletBed.replaces(row, col)) continue;
+                forest.basin.cell(row, col, ridges.minimum(cell, low));
                 if (ridges.emit(mesh, cell, normals[a], normals[b], normals[d], normals[c])) continue;
                 if (terrain.alternateBankDiagonal(a)) {
                     int firstCorner = a;

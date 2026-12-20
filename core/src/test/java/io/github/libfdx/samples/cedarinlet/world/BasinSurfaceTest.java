@@ -13,6 +13,21 @@ import org.junit.jupiter.api.Test;
 
 class BasinSurfaceTest {
     @Test
+    void lastGrassRangeCoversBothCachedViewsThroughTheFinalFade() {
+        for (boolean mirror : new boolean[]{false, true}) {
+            for (float focal : new float[]{96, 480, 1980, 4096}) {
+                double limit = GrassBlades.visibleRange(focal, mirror) * focal;
+                for (double yaw : new double[]{0, Math.PI, 2 * Math.PI}) {
+                    double scale = .88 + .038 * yaw;
+                    double expanded = (mirror ? 1.52 : 2.) * focal * scale / (.99 * .988);
+                    assertTrue(limit * scale >= expanded + 8 + 2.5);
+                    assertTrue(limit * scale < expanded * 1.01 + 15);
+                }
+            }
+        }
+    }
+
+    @Test
     void shippedBasinIsWatertightAndMatchesGroundSampling() throws IOException {
         var mesh = new SceneryMesh();
         var terrain = new LakeTerrain();

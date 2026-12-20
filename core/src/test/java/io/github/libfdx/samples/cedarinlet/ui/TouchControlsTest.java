@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class TouchControlsTest {
     @Test
-    void menuPreferencesSurviveReopeningAndOnlyMirrorControlPositions(@TempDir Path home) {
+    void settingsPreferencesSurviveReopeningAndOnlyMirrorControlPositions(@TempDir Path home) {
         var storage = new DefaultStorage(new DefaultFileSystem(home.resolve("local").toFile(),
                 home.resolve("external").toFile(), home.resolve("cache").toFile()));
         Fdx fdx = (Fdx) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Fdx.class},
@@ -28,13 +28,18 @@ final class TouchControlsTest {
         try {
             root.resize(320, 240);
             var original = new TouchControls(fdx, true);
-            root.setContent(ui -> ui.stack(Ui.modifier().fill(), panel ->
-                    original.options(panel, root, 10, 10, 140, 44, 20)));
+            var settings = new GraphicsSettings(fdx, false);
+            root.setContent(ui -> settings.compose(ui, 320, 240, 320, 240, false,
+                    () -> {}, () -> {}, null, null, row -> original.options(row, root), () -> {}));
             root.update(0);
-            input.dispatchTouchDown(1, 80, 30, 1);
-            input.dispatchTouchUp(1, 80, 30, 0);
-            input.dispatchTouchDown(2, 240, 30, 1);
-            input.dispatchTouchUp(2, 240, 30, 0);
+            input.dispatchTouchDown(0, 120, 35, 1);
+            input.dispatchTouchUp(0, 120, 35, 0);
+            root.update(0);
+            // Hit the end of each cell, outside the width of the current label.
+            input.dispatchTouchDown(1, 150, 115, 1);
+            input.dispatchTouchUp(1, 150, 115, 0);
+            input.dispatchTouchDown(2, 298, 115, 1);
+            input.dispatchTouchUp(2, 298, 115, 0);
             var restored = new TouchControls(fdx, true);
             assertEquals(20, restored.action(320, 252, 166, 48, false).offsetX());
             assertEquals(252, new TouchControls(fdx, false).action(320, 252, 166, 48, false).offsetX());

@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.libfdx.graphics.TextureOrigin;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
+import io.github.libfdx.graphics.g3d.CaptureHistory3D;
 import io.github.libfdx.graphics.g3d.FrustumCuller3D;
 import io.github.libfdx.math.BoundingBox;
 import io.github.libfdx.math.Vector3;
@@ -47,6 +49,29 @@ class BasinVisibilityTest {
     }
 
     @Test
+    void elevatedEyeRejectsAHiddenLakeButKeepsUnsurveyedGapsAndLayerChanges() {
+        var basin = new BasinVisibility();
+        for (int row = 158; row < 162; row++) {
+            for (int col = 168; col < 172; col++) basin.cell(row, col, 128);
+        }
+        float x = (float) (1500 * MountainBasin.COS), z = (float) (-1500 * MountainBasin.SIN);
+        var water = box(x, 0, z);
+        basin.update(0, 165, 0);
+        assertTrue(basin.hidden(water, false));
+        assertFalse(basin.hidden(water, true));
+        int revision = basin.revision();
+        basin.update(2, 165, 2);
+        assertEquals(revision, basin.revision());
+        basin.enabled = false;
+        assertFalse(basin.hidden(water, false));
+        basin.enabled = true;
+        for (int col = 168; col < 172; col++) basin.cell(159, col, Double.NaN);
+        assertFalse(basin.hidden(water, false));
+        basin.update(0, 165, 0);
+        assertFalse(basin.hidden(water, false));
+    }
+
+    @Test
     void cameraClearanceUsesNearbyTerrainEvenWhenLookingAway() {
         var points = new float[6 * SceneryMesh.FLOATS];
         for (int i = 0; i < 6; i++) {
@@ -74,6 +99,21 @@ class BasinVisibilityTest {
     }
 
     @Test
+    void slowOrbitAlternatesOnlyAfterAStationaryReflection() {
+        var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(2400, 1080)
+                .position(2, 5, 1).direction(-.19f, -.4f, -1).update();
+        var reflection = new CaptureHistory3D();
+        assertFalse(Backdrop.canAlternateWithReflection(.15f, camera, reflection));
+        reflection.publish(camera, camera, 1200, 540, TextureOrigin.TOP_LEFT, 1, 12, 1.5);
+        assertTrue(Backdrop.canAlternateWithReflection(.09f, camera, reflection));
+        assertFalse(Backdrop.canAlternateWithReflection(.089f, camera, reflection));
+        camera.position(2.001f, 5, 1).update();
+        assertFalse(Backdrop.canAlternateWithReflection(.15f, camera, reflection));
+        camera.position(2, 5, 1).direction(-.189f, -.4f, -1).update();
+        assertFalse(Backdrop.canAlternateWithReflection(.15f, camera, reflection));
+    }
+
+    @Test
     void partialImmersionKeepsTheDistantShoreOnlyWhenTheNearFloorIsLive() {
         assertTrue(Backdrop.canReuseShore(0, true));
         assertTrue(Backdrop.canReuseShore(.001f, false));
@@ -98,7 +138,7 @@ class BasinVisibilityTest {
 
     @Test
     void detailCullingKeepsWindAndCameraTravelOnBothSidesOfTheHorizon() {
-        var tree = new SceneryMesh.FirBounds(3, 8, 8);
+        var tree = new SceneryMesh.FirBounds(3, 8, 8, new SceneryMesh.CrownFootprint());
         assertTrue(ForestStands.beyondFir(7, 0, 1, tree));
         assertFalse(ForestStands.beyondFir(7, 0, 1.5, tree));
         for (int degrees = -90; degrees <= 90; degrees++) {

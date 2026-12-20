@@ -735,7 +735,7 @@ fn materialOffset(v:Surface,mat:f32,n:vec3f,px:vec3f,py:vec3f,dx:vec2f,dy:vec2f)
     return offset;
 }
 
-// Reuse sceneryVertex's instance and wind pose. A millimetric allowance compensates for
+// Reuse the surface instance and wind pose. A millimetric allowance compensates for
 // quantization when the depth attachment was filled from the cached HDR bank.
 @vertex fn reliefVertex(v:Input)->Surface { return reliefBias(transformSurface(v,false)); }
 @vertex fn worldReliefVertex(v:WorldVertex)->Surface { return reliefBias(worldSurface(v)); }

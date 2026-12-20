@@ -13,6 +13,7 @@ import io.github.libfdx.math.BoundingBox;
 /** Caches radiance and radial depth for the stationary shore and distant basin at the selected quality. */
 public final class Backdrop implements Disposable {
     private static final float TRAVEL_PIXEL_METRES = 380;
+    private static final double MIN_REFRESH_SECONDS = .09;
     public final OffscreenTarget image;
     final GraphicsDevice device;
     private final CaptureHistory3D history = new CaptureHistory3D();
@@ -92,23 +93,21 @@ public final class Backdrop implements Disposable {
     }
 
     public boolean refresh(Camera camera, OffscreenTarget output, float scale, float focal, double time, boolean morning,
-            double strike, boolean local, boolean reflection, boolean cloudUpdated) {
-        double phase = reflection ? .09 : 0;
-        int width = Math.max(1, Math.round(output.width() * scale));
+            double strike, boolean local, boolean reflection, boolean cloudUpdated, long frame, int minimumFrames) {
+        double phase = reflection ? MIN_REFRESH_SECONDS : 0;
         int height = Math.max(1, Math.round(output.height() * scale));
-        // A yaw uses up the horizontal guard fastest. Keep the same texel density
-        // in the middle and capture enough at both sides for several moving views.
-        guardX = local ? 0 : Math.max(4, width / (reflection ? 22 : 10));
-        guardY = local ? 0 : Math.max(4, height / (reflection ? 22 : 16));
-        boolean resized = image.resize(width + 2 * guardX, height + 2 * guardY);
+        boolean resized = resize(output, scale, height, local, reflection);
         var eye = camera.position();
         var dir = camera.direction();
         float dx = eye.x()-x, dy = eye.y()-y, dz = eye.z()-z;
         float limit = travelLimit(height, local);
         if (!local && staggerTravel) limit *= .5f;
         boolean moved = dx*dx + dy*dy + dz*dz > limit*limit;
-        if (!resized && morning == this.morning && local == this.local && time >= captured
-                && time - strike >= 1 && time < nextUpdate + (cloudUpdated ? .035 : 0)
+        // At long frame intervals the lighting timer alone can expire on every draw.
+        // Only amortize that soft deadline. All projection, movement and scene checks still apply.
+        double interval = nextUpdate - captured + (cloudUpdated ? .035 : 0);
+        if (!resized && morning == this.morning && local == this.local && time - strike >= 1
+                && history.withinLifetime(frame, time, interval, minimumFrames, local ? .45 : .6)
                 && Math.abs(focal - capturedFocal) < .01f * focal && !moved
                 && history.matchesRays(camera, image.width(), image.height(), image.origin(), image.revision())
                 && (local ? Math.abs(dir.x()-fx) + Math.abs(dir.y()-fy) + Math.abs(dir.z()-fz) < .00001f
@@ -127,7 +126,8 @@ public final class Backdrop implements Disposable {
         staggerTravel = false;
         // An early recapture for motion also refreshes the lighting. Avoid paying for
         // a second capture a frame later merely because its original deadline fell there.
-        pendingUpdate = Math.max(time + .09, (Math.floor((time - phase) / .18) + 1) * .18 + phase);
+        double period = 2 * MIN_REFRESH_SECONDS;
+        pendingUpdate = Math.max(time + MIN_REFRESH_SECONDS, (Math.floor((time - phase) / period) + 1) * period + phase);
         return true;
     }
 
@@ -146,13 +146,36 @@ public final class Backdrop implements Disposable {
         if (!local && captured == other.captured) staggerTravel = true;
     }
 
+    private boolean resize(OffscreenTarget output, float scale, int height, boolean local, boolean reflection) {
+        int width = Math.max(1, Math.round(output.width() * scale));
+        // A yaw uses up the horizontal guard fastest. Keep the same texel density
+        // in the middle and capture enough at both sides for several moving views.
+        guardX = local ? 0 : Math.max(4, width / (reflection ? 22 : 10));
+        guardY = local ? 0 : Math.max(4, height / (reflection ? 22 : 16));
+        return image.resize(width + 2 * guardX, height + 2 * guardY);
+    }
+
+    /** Reproject the frozen bank batches from the detached lens. Never publish this as player history. */
+    public Camera beginInspection(Camera observer, OffscreenTarget output, float scale) {
+        invalidate();
+        resize(output, scale, Math.max(1, Math.round(output.height() * scale)), local, false);
+        var capture = beginCapture(observer);
+        capture.combined().copyValues(projection, 0);
+        var eye = observer.position();
+        x = eye.x();
+        y = eye.y();
+        z = eye.z();
+        return capture;
+    }
+
     public Camera beginCapture(Camera source) {
         double scale = (image.height() - 2. * guardY) / image.height();
         return CaptureHistory3D.guarded(source, captureCamera, image.width(), image.height(), scale);
     }
 
-    public void finishCapture(Camera source) {
-        history.publish(source, captureCamera, image.width(), image.height(), image.origin(), image.revision());
+    public void finishCapture(Camera source, long frame) {
+        history.publish(source, captureCamera, image.width(), image.height(), image.origin(), image.revision(),
+                frame, pendingTime);
         history.copyProjection(projection, 0);
         captured = pendingTime;
         nextUpdate = pendingUpdate;
@@ -161,6 +184,11 @@ public final class Backdrop implements Disposable {
     /** Only the fully submerged view and the local orbit need a live dive floor beyond the split. */
     public static boolean canReuseShore(float immersion, boolean local) {
         return immersion == 0 || (immersion < 1 && !local);
+    }
+
+    /** A slow orbit view can stagger captures only while the reflection's source pose is unchanged. */
+    public static boolean canAlternateWithReflection(float frameSeconds, Camera camera, CaptureHistory3D reflection) {
+        return frameSeconds >= MIN_REFRESH_SECONDS && reflection.withinMotion(camera, 0, 0);
     }
 
     public void waterline(float depth, float time, float sunX, float sunZ, boolean night, boolean shafts,

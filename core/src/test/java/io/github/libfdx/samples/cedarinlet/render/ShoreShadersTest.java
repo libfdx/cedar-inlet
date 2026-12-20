@@ -6,6 +6,8 @@ import io.github.libfdx.graphics.g3d.ImageBasedLightingData;
 import io.github.libfdx.graphics.shader.ShaderBundleArchive;
 import io.github.libfdx.graphics.shader.ShaderModuleDescriptor;
 import io.github.libfdx.graphics.shader.ShaderStage;
+import io.github.libfdx.graphics.shader.reflection.ShaderEntryPoint;
+import io.github.libfdx.samples.cedarinlet.world.ForestStands;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +23,21 @@ class ShoreShadersTest {
     private static final Pattern INTEGER_MIX = Pattern.compile("\\bmix\\(\\s*\\w+\\s*,\\s*-?\\d+u?\\s*,");
     // Pixel 7 WebGL rejected the local array used for the three pebble chart offsets (S0032).
     private static final Pattern OFFSET_ARRAY = Pattern.compile("\\bvec2\\b(?:\\s+\\w+)?\\s*\\[\\s*3\\s*\\]");
+
+    @Test
+    void barkBatchCoversTheDisplacementShaderCutoff() throws IOException {
+        String source = shader("surface-relief");
+        var depth = Pattern.compile("const\\s+BARK_DEPTH\\s*=\\s*([.0-9]+)").matcher(source);
+        var cutoff = Pattern.compile("projected\\s*<=\\s*([.0-9]+)").matcher(source);
+        assertTrue(depth.find());
+        assertTrue(cutoff.find());
+        for (float focal : new float[]{250, 850, 1750}) {
+            double lastVisible = focal * Double.parseDouble(depth.group(1)) / Double.parseDouble(cutoff.group(1));
+            float range = ForestStands.barkRange(focal);
+            assertTrue(range >= lastVisible, "Visible bark was culled");
+            assertTrue(range < lastVisible * 1.05, "Redundant trunk geometry beyond the shader cutoff");
+        }
+    }
 
     @Test
     void pipelineDiagnosticsIdentifyBothOriginalSourceFilesBeforeAssembly() throws IOException {
@@ -43,27 +60,33 @@ class ShoreShadersTest {
             var stages = ShoreShaders.read(data, code, webGpu);
             assertNotNull(stages, "Run bakeShoreShaders after changing the source");
             for (String fragment : new String[]{"movingFragment", "propFragment", "fragmentMain", "trunkFragment", "terrainFragment",
-                    "basinFragment", "propParallaxFragment", "parallaxFragment", "reliefField", "ridgeFragment",
-                    "ridgeMapFragment", "waterFragment", "waterDepthFragment",
+                    "basinFragment", "anisotropicTerrainFragment", "anisotropicBasinFragment",
+                    "bankDepthFragment", "propParallaxFragment", "parallaxFragment", "reliefField", "ridgeFragment",
+                    "ridgeMapFragment", "waterFragment", "exposedWaterFragment", "openWaterFragment", "ambientWaterFragment",
+                    "clearSkyWaterFragment", "waterDepthFragment",
                     "buildingDepthFragment", "crownDepthFragment", "crownFragment", "cardFragment", "warehouseFragment", "glassFragment",
                     "wireFragment", "floorFragment",
                     "contactFragment", "relightFragment", "filterProbesFragment", "beamBounceFragment", "swashFragment", "airFragment", "skyFragment"}) {
                 String vertex = switch (fragment) {
                     case "movingFragment" -> "vertexMain";
-                    case "cardFragment" -> "cardVertex";
-                    case "propFragment", "propParallaxFragment", "trunkFragment" -> "groundVertex";
-                    case "terrainFragment", "basinFragment", "fragmentMain", "parallaxFragment" -> "worldGroundVertex";
+                    case "cardFragment" -> webGpu ? "fixedCardVertex" : "cardVertex";
+                    case "bankDepthFragment" -> "worldCrownVertex";
+                    case "propFragment", "propParallaxFragment" -> "groundVertex";
+                    case "trunkFragment" -> webGpu ? "trunkVertex" : "groundVertex";
+                    case "terrainFragment", "basinFragment", "anisotropicTerrainFragment", "anisotropicBasinFragment",
+                            "fragmentMain", "parallaxFragment" -> "worldGroundVertex";
                     case "reliefField" -> "reliefVertex";
                     case "wireFragment" -> "wireVertex";
                     case "buildingDepthFragment", "warehouseFragment", "floorFragment", "glassFragment" -> "freightVertex";
                     case "contactFragment", "relightFragment", "filterProbesFragment", "beamBounceFragment", "swashFragment" -> "reliefResolveVertex";
                     case "airFragment" -> "airVertex";
                     case "skyFragment" -> "skyVertex";
-                    case "waterDepthFragment" -> "waterDepthVertex";
-                    case "waterFragment" -> "waterVertex";
+                    case "waterDepthFragment", "clearSkyWaterFragment" -> "waterDepthVertex";
+                    case "waterFragment", "exposedWaterFragment", "openWaterFragment", "ambientWaterFragment" -> "waterVertex";
                     case "ridgeFragment" -> "ridgeVertex";
                     case "ridgeMapFragment" -> "ridgeMapVertex";
-                    default -> "sceneryVertex";
+                    case "crownFragment", "crownDepthFragment" -> webGpu ? "needleVertex" : "sceneryVertex";
+                    default -> throw new AssertionError(fragment);
                 };
                 var source = ShaderModuleDescriptor.wgsl("shore", code).entryPoints(vertex, fragment);
                 var result = stages.prepare(source);
@@ -71,7 +94,7 @@ class ShoreShadersTest {
                 assertEquals(fragment, result.fragmentEntryPoint());
                 assertNotNull(result.targetArtifact());
                 if (webGpu && (fragment.equals("crownDepthFragment") || fragment.equals("crownFragment")
-                        || fragment.equals("waterDepthFragment") || fragment.equals("waterFragment"))) {
+                        || vertex.startsWith("water") || fragment.equals("bankDepthFragment"))) {
                     String output = vertex.startsWith("water") ? "WaterSurface" : "Surface";
                     assertTrue(Pattern.compile("struct\\s+" + output + "\\s*\\{\\s*@invariant\\s+@builtin\\(position\\)")
                             .matcher(result.wgslSource()).find(), vertex + " must preserve the depth pass position");
@@ -105,13 +128,19 @@ class ShoreShadersTest {
                                 fragment + " must sample only its own foliage textures at binding " + binding);
                     }
                 }
+                if (fragment.equals("trunkFragment")) {
+                    checkTrunkBindings(result.reflection().requireEntryPoint(ShaderStage.VERTEX, vertex), !webGpu);
+                    checkTrunkBindings(result.reflection().requireEntryPoint(ShaderStage.FRAGMENT, fragment), false);
+                }
                 if (fragment.equals("crownDepthFragment")) {
                     var cutout = result.reflection().requireEntryPoint(ShaderStage.FRAGMENT, fragment);
                     assertTrue(Arrays.stream(cutout.resources()).anyMatch(use -> use.group() == 1 && use.binding() == 8));
                     assertFalse(Arrays.stream(cutout.resources()).anyMatch(use ->
                             use.group() == 1 && (use.binding() == 0 || use.binding() == 16)));
                 }
-                if (vertex.equals("vertexMain") || vertex.equals("groundVertex") || vertex.equals("sceneryVertex") || vertex.equals("cardVertex")
+                if (vertex.equals("vertexMain") || vertex.equals("groundVertex") || vertex.equals("needleVertex")
+                        || vertex.equals("trunkVertex") || vertex.equals("cardVertex")
+                        || vertex.equals("sceneryVertex") || vertex.equals("fixedCardVertex")
                         || vertex.equals("reliefVertex")
                         || vertex.equals("waterVertex") || vertex.equals("waterDepthVertex")) {
                     new RenderPipelineDescriptor().label(fragment).vertexEntryPoint(vertex)
@@ -139,8 +168,23 @@ class ShoreShadersTest {
                         assertFalse(glsl.contains("pebbleLevels("));
                     }
                     if (fragment.equals("parallaxFragment")) assertTrue(glsl.contains("sampleProfile("));
+                    boolean clearSky = fragment.equals("clearSkyWaterFragment");
+                    if (clearSky) {
+                        assertTrue(result.glslVertexSource().contains("waveSurface("));
+                        assertFalse(result.glslVertexSource().contains("lakeAir("));
+                        assertTrue(glsl.contains("solarGlitter("));
+                        assertTrue(glsl.contains("panorama("));
+                    }
+                    if (vertex.equals("waterVertex") || clearSky) {
+                        assertTrue(glsl.contains("lake("));
+                        assertTrue(glsl.contains("addWaveBand("), "Resolve the live spectrum with fixed band indices");
+                        assertTrue(glsl.contains("distantSwell("), "Keep the filtered, static far field");
+                        assertTrue(glsl.contains("waterContact("));
+                        assertEquals(fragment.equals("waterFragment"), glsl.contains("underside("));
+                    }
                     if (fragment.equals("waterDepthFragment")) {
                         assertFalse(glsl.contains("lake("));
+                        assertFalse(glsl.contains("distantSwell("));
                         assertFalse(glsl.contains("lakeAir("));
                     }
                     if (fragment.equals("cardFragment")) {
@@ -153,19 +197,20 @@ class ShoreShadersTest {
                         assertFalse(glsl.contains("sampleCrown("));
                         assertFalse(glsl.contains("foliageLight("));
                     }
-                    if (fragment.equals("buildingDepthFragment")) {
+                    if (fragment.equals("buildingDepthFragment") || fragment.equals("bankDepthFragment")) {
                         assertFalse(glsl.contains("freightLight("));
                         assertFalse(glsl.contains("sampler2D"));
                     }
                     if (fragment.equals("trunkFragment")) assertTrue(glsl.contains("gl_FrontFacing"));
-                    boolean terrain = fragment.equals("terrainFragment") || fragment.equals("basinFragment");
+                    boolean terrain = fragment.equals("terrainFragment") || fragment.equals("basinFragment")
+                            || fragment.equals("anisotropicTerrainFragment") || fragment.equals("anisotropicBasinFragment");
                     if (terrain) {
                         assertTrue(glsl.contains("pebbleGround("));
                         assertFalse(glsl.contains("sampleCrown("));
                     }
                     if (terrain || fragment.equals("trunkFragment")
                             || fragment.equals("fragmentMain") || fragment.equals("parallaxFragment")
-                            || fragment.equals("warehouseFragment") || fragment.equals("waterFragment")) {
+                            || fragment.equals("warehouseFragment") || vertex.equals("waterVertex") || clearSky) {
                         long textures = glsl.lines().filter(line -> line.startsWith("uniform ") && line.contains("sampler2D")).count();
                         assertTrue(textures > 0 && textures <= 15, fragment + " uses " + textures + " fragment samplers");
                     }
@@ -174,11 +219,14 @@ class ShoreShadersTest {
             // All baked cells must be drawable with just the packed vertex stream,
             // including shadow, reflection and optional surface detail passes.
             checkWorldVertex(stages, code, webGpu, "worldGroundVertex", "fragmentMain");
+            checkWorldVertex(stages, code, webGpu, "worldCrownVertex", "bankDepthFragment");
             checkWorldVertex(stages, code, webGpu, "worldGroundVertex", "terrainFragment");
             checkWorldVertex(stages, code, webGpu, "worldGroundVertex", "basinFragment");
-            checkWorldVertex(stages, code, webGpu, "worldGroundVertex", "trunkFragment");
+            checkWorldVertex(stages, code, webGpu, "worldGroundVertex", "anisotropicTerrainFragment");
+            checkWorldVertex(stages, code, webGpu, "worldGroundVertex", "anisotropicBasinFragment");
+            checkWorldVertex(stages, code, webGpu, webGpu ? "worldTrunkVertex" : "worldGroundVertex", "trunkFragment");
             checkWorldVertex(stages, code, webGpu, "worldGroundVertex", "parallaxFragment");
-            checkWorldVertex(stages, code, webGpu, "worldCrownVertex", "crownFragment");
+            checkWorldVertex(stages, code, webGpu, webGpu ? "worldNeedleVertex" : "worldCrownVertex", "crownFragment");
             checkWorldVertex(stages, code, webGpu, "worldSedgeVertex", "sedgeFragment");
             checkWorldVertex(stages, code, webGpu, "worldSedgeVertex", "sedgeEdgeFragment");
             checkWorldVertex(stages, code, webGpu, "worldSurveyVertex", "surveyFragment");
@@ -193,6 +241,11 @@ class ShoreShadersTest {
         assertThrows(IOException.class, () -> ShoreShaders.read(data, code, false));
     }
 
+    private static void checkTrunkBindings(ShaderEntryPoint entry, boolean swash) {
+        assertEquals(swash, Arrays.stream(entry.resources()).anyMatch(use -> use.group() == 1 && use.binding() == 26),
+                "Only the shared ground vertices read the shoreline swash texture");
+    }
+
     private static void checkWorldVertex(ShaderBundleArchive stages, String code, boolean webGpu, String vertex, String fragment) {
         var source = ShaderModuleDescriptor.wgsl("shore", code).entryPoints(vertex, fragment);
         var program = stages.prepare(source);
@@ -200,6 +253,7 @@ class ShoreShadersTest {
         new RenderPipelineDescriptor().label(fragment).vertexEntryPoint(vertex)
                 .shaderReflection(program.reflection()).vertexLayout(SceneryMesh.VERTICES)
                 .validateVertexInputs(GraphicsLimits.conservativeRender());
+        if (fragment.equals("trunkFragment")) checkTrunkBindings(entry, !webGpu);
         assertEquals(4, entry.inputCount(), vertex);
         for (var input : entry.inputs()) assertTrue(input.location() >= 0 && input.location() < 4, vertex);
         for (var use : entry.resources()) {

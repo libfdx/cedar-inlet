@@ -12,6 +12,52 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class FirCrownTest {
     @Test
+    void debugTransitionUsesTheShaderBandWithoutBatchPadding() {
+        assertFalse(FirCrown.inTransition(1900, 10, 0, 0));
+        assertTrue(FirCrown.inTransition(2500, 10, 0, 0));
+        assertFalse(FirCrown.inTransition(3200, 10, 0, 0));
+        double gain = FirCrown.overheadGain(false, 1.4f);
+        assertTrue(FirCrown.inTransition(1700, 10, 9, gain));
+        assertFalse(FirCrown.inTransition(2500, 10, 9, gain));
+    }
+
+    @Test
+    void behindEyeRejectsTheTwoDockTreesButProtectsGustsAndBatchTravel() {
+        for (var form : FirCrown.FORMS) {
+            var mesh = new SceneryMesh();
+            form.appendTo(mesh, MODELS);
+            mesh.rigTree(0, SceneryMesh.p(0, 0, 0), 16);
+            var b = mesh.firBounds(0);
+            if (form.ordinal() == 0)
+                assertTrue(ForestStands.behindEye(-6.30, -.1794, -.0324, -.9832, 1.0081, b, .6271, .779,
+                        FirCrown.stand(2.9503, 23.009)));
+            if (form.ordinal() == 2)
+                assertTrue(ForestStands.behindEye(-14.19, -.1794, -.0324, -.9832, 1.1618, b, .0378, -.9993,
+                        FirCrown.stand(6.1245, 30.4263)));
+
+            // Independently project every vertex. Include asymmetric branches, arbitrary
+            // yaw, up and down slopes, mirrored pitch, wind, flutter and camera movement.
+            float[] v = mesh.copyVertices();
+            for (int step = 0; step < 48; step++) {
+                double c = Math.cos(step * 1.12), s = Math.sin(step * 1.12);
+                double fy = Math.sin(step * .43), h = Math.cos(step * .43);
+                double fx = h * Math.cos(step * .64), fz = h * Math.sin(step * .64);
+                double stand = (step % 5) * .25, w = FirCrown.spread(stand, c);
+                double scale = .55 + .16 * (step % 8), closest = Double.NEGATIVE_INFINITY;
+                for (int i = 0; i < v.length; i += SceneryMesh.FLOATS) {
+                    double x = v[i], y = v[i + 1], z = v[i + 2];
+                    double dx = w * (c * x - s * z) + y * FirCrown.leanX(stand, c);
+                    double dz = w * (s * x + c * z) + y * FirCrown.leanZ(stand, s);
+                    double bend = VegetationWind.bend(16, y, Math.hypot(x, z));
+                    closest = Math.max(closest, fx * dx + fy * (y - b.center()) + fz * dz + Math.abs(h) * bend);
+                }
+                assertFalse(ForestStands.behindEye(-2.551 - scale * closest, fx, fy, fz, scale, b, c, s, stand));
+                assertTrue(ForestStands.behindEye(-50, fx, fy, fz, scale, b, c, s, stand));
+            }
+        }
+    }
+
+    @Test
     void onlyTheFullMainViewExtendsMeshReachAboveABough() {
         double gain = FirCrown.overheadGain(false, 1.4f);
         assertTrue(gain > 0);
@@ -153,6 +199,7 @@ final class FirCrownTest {
         assertEquals(9, mesh.count());
         var vertices = mesh.copyVertices();
         var outline = new Area();
+        for (int i = 8; i < vertices.length; i += SceneryMesh.FLOATS) assertEquals(30f, vertices[i]);
         for (int i = 0; i < vertices.length; i += 36) {
             var face = new Path2D.Double();
             face.moveTo(vertices[i + 6] * width, (1 - vertices[i + 7]) * height);
@@ -177,6 +224,10 @@ final class FirCrownTest {
                 int material = i < firstNeedle ? SceneryMesh.BARK : SceneryMesh.PINE;
                 assertEquals((float) material, vertices[i * stride + 8], form.model);
             }
+            mesh.tagInstancedFir(0);
+            var instances = mesh.copyVertices();
+            for (int i = 0; i < mesh.count(); i++)
+                assertEquals(i < firstNeedle ? 32f : 31f, instances[i * stride + 8], form.model);
             for (int i = 0; i < firstNeedle * stride; i += 3 * stride) {
                 var a = point(vertices, i);
                 var b = point(vertices, i + stride);

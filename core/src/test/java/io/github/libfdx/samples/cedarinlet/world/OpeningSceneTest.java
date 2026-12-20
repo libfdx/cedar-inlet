@@ -32,7 +32,8 @@ class OpeningSceneTest {
     void pendingInputAndBackpressureNeverRunPreparationInlineOrTwice() {
         var input = FdxFuture.<byte[]>pending();
         var tasks = new ArrayList<Runnable>();
-        var scene = new OpeningScene(assets(input), new LakeTerrain(), null, null);
+        var released = new ArrayList<String>();
+        var scene = new OpeningScene(assets(input, input, released), new LakeTerrain(), null, null);
         var submissions = new AtomicInteger();
         var executor = new AssetExecutor() {
             @Override
@@ -52,12 +53,14 @@ class OpeningSceneTest {
         };
         scene.startWhenReady(executor);
         assertEquals(0, submissions.get());
+        assertTrue(released.isEmpty());
         input.complete(new byte[0]);
         scene.startWhenReady(executor);
         assertFalse(scene.finished());
         scene.startWhenReady(executor);
         scene.startWhenReady(executor);
         assertEquals(2, submissions.get());
+        assertEquals(OpeningScene.BUILDING_FILES, released);
         assertEquals(1, tasks.size());
         assertNull(scene.layer(OpeningScene.Layer.DOCK));
         scene.cancel();
@@ -81,7 +84,8 @@ class OpeningSceneTest {
             }
 
         };
-        var scene = new OpeningScene(assets(FdxFuture.completed(new byte[0]), FdxFuture.pending()), new LakeTerrain(), null, scheduler);
+        var scene = new OpeningScene(assets(FdxFuture.completed(new byte[0]), FdxFuture.pending(), new ArrayList<>()),
+                new LakeTerrain(), null, scheduler);
         scene.startWhenReady(null);
         assertFalse(scene.finished());
         tasks.getFirst().run();
@@ -89,16 +93,16 @@ class OpeningSceneTest {
         assertNull(scene.layer(OpeningScene.Layer.BUILDINGS));
     }
 
-    private static AssetManager assets(FdxFuture<byte[]> input) {
-        return assets(input, input);
-    }
-
-    private static AssetManager assets(FdxFuture<byte[]> buildings, FdxFuture<byte[]> terrain) {
+    private static AssetManager assets(FdxFuture<byte[]> buildings, FdxFuture<byte[]> terrain, ArrayList<String> released) {
         return (AssetManager) Proxy.newProxyInstance(OpeningSceneTest.class.getClassLoader(),
                 new Class<?>[] {AssetManager.class}, (proxy, method, args) -> {
                     if (method.getName().equals("loadAsync")) {
                         String path = ((AssetDescriptor<?>) args[0]).path();
                         return OpeningScene.BUILDING_FILES.contains(path) ? buildings : terrain;
+                    }
+                    if (method.getName().equals("unload")) {
+                        released.add((String) args[0]);
+                        return null;
                     }
                     throw new AssertionError(method);
                 });

@@ -1,6 +1,7 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
 import io.github.libfdx.graphics.water.RippleGrid;
+import io.github.libfdx.math.GridOccupancy2D;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -142,6 +143,9 @@ public final class LakeTerrain implements RippleGrid.Bed {
 
     // Unlike near-shore obstacles, these buckets cover the entire mountain survey.
     private final Trunk[] trunks = new Trunk[131072];
+    // Cover the 21 km survey without aliases. LOD support tests span hundreds of
+    // empty cells on a ridge, each of which can hash to a populated valley.
+    private final GridOccupancy2D trunkCells = new GridOccupancy2D(2048, 2048);
     private GrassBed exposedRoots;
     final ArrayList<BasinFloor.Tussocks> tussocks = new ArrayList<>();
 
@@ -303,7 +307,9 @@ public final class LakeTerrain implements RippleGrid.Bed {
 
     public void trunk(SceneryMesh.Point root, double height) {
         double radius = .017 * height;
-        int index = trunkBucket((int) Math.floor(root.x() / 16), (int) Math.floor(root.z() / 16));
+        int x = (int) Math.floor(root.x() / 16), z = (int) Math.floor(root.z() / 16);
+        trunkCells.mark(x, z);
+        int index = trunkBucket(x, z);
         trunks[index] = new Trunk(root.x(), root.z(), radius, root.y(), height, trunks[index]);
     }
 
@@ -326,16 +332,17 @@ public final class LakeTerrain implements RippleGrid.Bed {
     public boolean nearTrunk(double x, double z, double radius) {
         // The widest resident fir has a trunk radius below one metre.
         double margin = radius + 1;
-        for (int iz = (int) Math.floor((z - margin) / 16);
-                iz <= Math.floor((z + margin) / 16);
-                iz++)
-            for (int ix = (int) Math.floor((x - margin) / 16);
-                    ix <= Math.floor((x + margin) / 16);
-                    ix++)
+        int x0 = (int) Math.floor((x - margin) / 16), end = (int) Math.floor((x + margin) / 16) + 1;
+        int z1 = (int) Math.floor((z + margin) / 16);
+        for (int iz = (int) Math.floor((z - margin) / 16); iz <= z1; iz++) {
+            for (int ix = trunkCells.nextCandidateX(x0, end, iz); ix < end;
+                    ix = trunkCells.nextCandidateX(ix + 1, end, iz)) {
                 for (Trunk t = trunks[trunkBucket(ix, iz)]; t != null; t = t.next) {
                     double dx = t.x - x, dz = t.z - z, reach = radius + t.radius;
                     if (dx * dx + dz * dz < reach * reach) return true;
                 }
+            }
+        }
         return false;
     }
 

@@ -12,6 +12,7 @@ import io.github.libfdx.graphics.Texture;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.g3d.FrustumCuller3D;
 import io.github.libfdx.graphics.g3d.lod.InstanceLodView;
+import io.github.libfdx.graphics.g3d.lod.ModelLodConfig;
 import io.github.libfdx.math.BoundingBox;
 import io.github.libfdx.math.Vector3;
 
@@ -20,6 +21,7 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Random;
@@ -52,7 +54,7 @@ public final class ForestStands implements Disposable {
 
     private static final class Cell {
         final Cover cover;
-        final int count;
+        final int count, visibilitySlot;
         final BoundingBox bounds;
         final float[] transforms;
         // Dense IDs for logs and cobbles persist across all camera selections.
@@ -62,9 +64,9 @@ public final class ForestStands implements Disposable {
         private float maxTreeHeight;
         private int[] crownEnds;
 
-        Cell(Cover cover, Buffer instances, int count, BoundingBox bounds, float[] transforms) {
+        Cell(Cover cover, int visibilitySlot, int count, BoundingBox bounds, float[] transforms) {
             this.cover = cover;
-            this.instances = instances;
+            this.visibilitySlot = visibilitySlot;
             this.count = count;
             this.bounds = bounds;
             this.transforms = transforms;
@@ -73,6 +75,7 @@ public final class ForestStands implements Disposable {
     }
 
     public final BasinVisibility basin = new BasinVisibility();
+    private final BasinVisibility.VisibilityCache horizon = new BasinVisibility.VisibilityCache();
     private GraphicsDevice device;
     private final SceneryMesh.Indexed[] firNeedles = new SceneryMesh.Indexed[FirCrown.FORMS.length];
 
@@ -97,7 +100,8 @@ public final class ForestStands implements Disposable {
             OTHER_FIRS = DISTANT_SNAG + 1,
             FAR_STONES = OTHER_FIRS + FirCrown.FORMS.length - 1,
             FIELD_GRASS = FAR_STONES + BasinTalus.SHAPES,
-            BUNCHGRASS = FIELD_GRASS + GrassBlades.LEVELS, PANICLE = BUNCHGRASS + 1;
+            BUNCHGRASS = FIELD_GRASS + GrassBlades.LEVELS, PANICLE = BUNCHGRASS + 1,
+            FAR_COBBLES = PANICLE + 1, FAR_SNAG = FAR_COBBLES + 1;
 
     private static int firType(int form) {
         return form == 0 ? Cover.FIR.ordinal() : OTHER_FIRS + form - 1;
@@ -107,8 +111,42 @@ public final class ForestStands implements Disposable {
         return type == Cover.FIR.ordinal() || type >= OTHER_FIRS && type < FAR_STONES;
     }
 
-    private final SceneryMesh.Indexed[] prototypes = new SceneryMesh.Indexed[PANICLE + 1];
-    private final SceneryMesh.DistanceModel[] props = new SceneryMesh.DistanceModel[prototypes.length];
+    // Three index ranges use the same textured vertices. Convert the largest movement
+    // measured against the original surface into pixels per metre for InstanceLodView.
+    private record Prop(SceneryMesh.Indexed model, SceneryLod lod, ModelLodConfig levels) {
+        static Prop upload(GraphicsDevice device, SceneryMesh.Packed source) {
+            var lod = source.lod();
+            int middle = source.distant().remaining(), far = source.coarse().remaining();
+            float first = 1.15f / Math.max(.0001f, lod.errors[0]);
+            float last = .64f / Math.max(.0001f, lod.coarse.errors[0]);
+            ModelLodConfig levels;
+            if (middle == 0 || middle >= source.triangles().remaining()) levels = new ModelLodConfig();
+            else if (far == 0 || far >= middle || !(last > 0 && last < first)) levels = new ModelLodConfig(first);
+            else levels = new ModelLodConfig(first, last);
+            return new Prop(source.upload(device), lod, levels);
+        }
+
+        void draw(RenderPass pass, Buffer placements, int instances, int type) {
+            if (type < COVERS.length) {
+                model.draw(pass, placements, instances);
+                return;
+            }
+            var reduced = type >= FAR_COBBLES ? lod.coarse : lod;
+            pass.setVertexBuffer(model.vertices());
+            pass.setVertexBuffer(1, placements);
+            pass.setIndexBuffer(reduced.indices);
+            pass.drawIndexed(reduced.indexCount(), instances, 0, 0, 0);
+        }
+
+        void dispose() {
+            lod.release();
+            model.dispose();
+        }
+
+    }
+
+    private final SceneryMesh.Indexed[] prototypes = new SceneryMesh.Indexed[FAR_SNAG + 1];
+    private final Prop[] props = new Prop[prototypes.length];
     private final SceneryMesh.Packed[] models = new SceneryMesh.Packed[prototypes.length + firNeedles.length];
     private StandCanopy preparedCanopy;
     private int nextModel, nextBlock;
@@ -323,7 +361,7 @@ public final class ForestStands implements Disposable {
         preparedCanopy = inletCanopy();
         for (int i = 0; i < prototypes.length; i++) {
             mesh.budget.checkpoint();
-            if (i == DISTANT_COBBLES || i == DISTANT_SNAG) continue;
+            if (i == DISTANT_COBBLES || i == DISTANT_SNAG || i >= FAR_COBBLES) continue;
             int first = mesh.count();
             int level = 0;
             if (i == PANICLE) {
@@ -349,8 +387,8 @@ public final class ForestStands implements Disposable {
             } else if (firTypeId(i)) {
                 int form = i == Cover.FIR.ordinal() ? 0 : i - OTHER_FIRS + 1;
                 FirCrown.FORMS[form].appendTo(mesh, library);
-                firBounds[form] = mesh.firBounds(first);
                 mesh.rigTree(first, SceneryMesh.p(0, 0, 0), 16);
+                firBounds[form] = mesh.firBounds(first);
                 mesh.tagInstancedFir(first);
                 models[prototypes.length + form] = mesh.pack(mesh.partitionNeedles(first), null, 0);
             } else {
@@ -374,8 +412,13 @@ public final class ForestStands implements Disposable {
             }
             if (i == BasinFloor.SEDGE || i == BasinFloor.BRUSH || i == BasinFloor.MEADOW) mesh.tagCover(first);
             int low = distantProp(i);
-            models[i] = low >= 0 ? mesh.packModel(first, low == DISTANT_COBBLES ? .16f : .14f)
-                    : mesh.pack(first, null, level);
+            SceneryLod lod = null;
+            if (low >= 0) {
+                mesh.compactModel(first);
+                lod = new SceneryLod(low == DISTANT_COBBLES ? .16f : .14f, new int[]{mesh.count()}, new float[1]);
+                lod.coarse = new SceneryLod(lod.spacing, lod.ends, new float[1]);
+            }
+            models[i] = mesh.pack(first, lod, level);
         }
         matureTrunks.clear();
         int propCount = 0;
@@ -419,7 +462,7 @@ public final class ForestStands implements Disposable {
                 y1 = Math.max(y1, base + (cover == Cover.FIR ? 16.5f : understory ? 4.5f : 2.5f + slopeReach) * t.scale);
             }
             BoundingBox bounds = BoundingBox.of(Vector3.of(x0, y0, z0), Vector3.of(x1, y1, z1));
-            var cell = new Cell(cover, null, trees.size(), bounds, records);
+            var cell = new Cell(cover, cells.size(), trees.size(), bounds, records);
             if (distantProp(cover.ordinal()) >= 0) {
                 cell.firstProp = propCount;
                 propCount += cell.count;
@@ -437,9 +480,11 @@ public final class ForestStands implements Disposable {
                 if (largestGroup[type] == 0) continue;
                 view.propLods.reserve(type, 0, largestGroup[type]);
                 view.propLods.reserve(type, 1, largestGroup[type]);
+                view.propLods.reserve(type, 2, largestGroup[type]);
             }
         }
         groupCanopy(mesh.budget);
+        horizon.reserve(cells.size() + canopyBlocks.size());
         planting.clear();
         layout = null;
         if (meadows != null) meadows.plantIslands(mesh.budget);
@@ -454,7 +499,7 @@ public final class ForestStands implements Disposable {
             var model = models[i];
             if (model == null) continue;
             if (i >= prototypes.length) firNeedles[i - prototypes.length] = model.upload(device);
-            else if (distantProp(i) >= 0) props[i] = props[distantProp(i)] = model.uploadModel(device, 1);
+            else if (distantProp(i) >= 0) props[i] = props[distantProp(i)] = props[farProp(i)] = Prop.upload(device, model);
             else prototypes[i] = model.upload(device);
             models[i] = null;
             return false;
@@ -467,6 +512,11 @@ public final class ForestStands implements Disposable {
             block.instances = upload(device, bytes.position(bytes.capacity()));
         }
         return nextBlock == canopyBlocks.size();
+    }
+
+    // Mesh selection, the depth pass and the card pass share the same fixed bounds.
+    private boolean hidden(Cell cell, boolean reflected) {
+        return horizon.hidden(basin, cell.bounds, cell.visibilitySlot, reflected);
     }
 
     private void groupCanopy(OpeningBudget budget) {
@@ -504,7 +554,7 @@ public final class ForestStands implements Disposable {
                 y1 = Math.max(y1, hi.y());
                 z1 = Math.max(z1, hi.z());
             }
-            var block = new Cell(Cover.FIR, null, total,
+            var block = new Cell(Cover.FIR, cells.size() + canopyBlocks.size(), total,
                     BoundingBox.of(Vector3.of(x0, y0, z0), Vector3.of(x1, y1, z1)), null);
             block.stands = group.toArray(new Cell[0]);
             for (Cell stand : block.stands) {
@@ -546,7 +596,9 @@ public final class ForestStands implements Disposable {
     }
 
     public static float barkRange(float focal) {
-        return focal * (.048f / .65f);
+        // reliefField discards heights projecting to <= .65 px. BARK_DEPTH is .023 m.
+        // Round up by a millimetre. Cell and instance bounds already include wind and motion.
+        return focal * (.024f / .65f);
     }
 
     private final class InstanceBatch {
@@ -603,7 +655,7 @@ public final class ForestStands implements Disposable {
 
         float orderX = Float.NaN, orderZ;
         boolean deferred, submerged;
-        int floorRevision, floorFrames;
+        int floorRevision, floorFrames, horizonRevision;
         int mappedSedges, mappedFerns, mappedMeadow;
         float canopyX, canopyZ, liveCanopyRadius;
         final InstanceBatch[] visible = new InstanceBatch[3 * prototypes.length];
@@ -653,8 +705,12 @@ public final class ForestStands implements Disposable {
 
         // The broad sphere also has to enclose a tilted impostor. Test just the
         // expensive upright branch mesh against its own measured cylinder.
-        boolean outsideFir(double x, double y, double z, double scale, SceneryMesh.FirBounds bounds) {
+        boolean outsideFir(double x, double y, double z, double scale, SceneryMesh.FirBounds bounds,
+                           float[] records, int offset, int form, boolean reflected) {
             double depth = x * fx + y * fy + z * fz;
+            if (depth < 0 && behindEye(depth, fx, reflected ? -fy : fy, fz, scale, bounds,
+                    records[offset + 4] - 4. * form, records[offset + 5],
+                    FirCrown.stand(records[offset], records[offset + 2]))) return true;
             double side = x * rx + y * ry + z * rz;
             double rise = x * ux + y * uy + z * uz;
             double horizontal = (Math.abs(side) - depth * tanX) / padX;
@@ -714,7 +770,7 @@ public final class ForestStands implements Disposable {
             for (var batch : grass) batch.values.clear();
             // The last fans fade to their soil plane in grassVertex. Leave headroom
             // for movement and zoom while these instance lists are reused.
-            double visibleRange = reflected ? 1.65 : 2.15;
+            double visibleRange = GrassBlades.visibleRange(focal, reflected);
             float grassRadius = (float) Math.clamp(.045 * focal, 18., Math.max(18, liveCanopyRadius));
             int visibleStands = 0;
             var index = meadows.visibility;
@@ -740,7 +796,9 @@ public final class ForestStands implements Disposable {
                 // Close 96 m plots can wrap around the viewer. Test their expensive
                 // tufts individually and keep contiguous copies for distant fans.
                 boolean testTufts = near < 3;
-                if (!testTufts && (near == far || near == GrassBlades.LEVELS - 1)) {
+                // A block spanning the last fade must still be split. Otherwise
+                // even its fully collapsed stands reach the vertex shader.
+                if (!testTufts && near == far) {
                     grass[group + near].add(poses, 0, poses.length);
                     continue;
                 }
@@ -843,7 +901,7 @@ public final class ForestStands implements Disposable {
             if (visible[type] == null) visible[type] = new InstanceBatch(type % prototypes.length);
             visible[type].add(records, off, 6);
             int prototype = type % prototypes.length;
-            if (firTypeId(prototype) || prototype == Cover.SNAG.ordinal() || prototype == DISTANT_SNAG) {
+            if (firTypeId(prototype) || prototype == Cover.SNAG.ordinal() || prototype == DISTANT_SNAG || prototype == FAR_SNAG) {
                 float scale = records[off + 3], dx = records[off] - ex, dz = records[off + 2] - ez;
                 float centerY = records[off + 1] + 8 * scale;
                 float dy = (this == views[1] ? -centerY : centerY) - ey;
@@ -860,15 +918,15 @@ public final class ForestStands implements Disposable {
             int type = cell.cover.ordinal();
             double projectedScale = cell.transforms[off + 3] * (double) focal;
             if (projectedScale * projectedScale <= .48 * .48 * distanceSquared) return;
-            propLods.addByError(cell.firstProp + off / 6, type, SceneryMesh.DistanceModel.DETAIL,
-                    distanceSquared, props[type].errorAtUnitDistance(projectedScale));
+            float pixels = (float) (projectedScale / Math.sqrt(distanceSquared));
+            propLods.addProjected(cell.firstProp + off / 6, type, props[type].levels, pixels);
         }
 
         void appendProps(Cell cell, int type) {
-            for (int level = 0; level < 2; level++) {
+            for (int level = 0; level < props[type].levels.levelCount(); level++) {
                 int count = propLods.count(type, level);
                 int[] ids = propLods.ids(type, level);
-                int prototype = level == 0 ? type : distantProp(type);
+                int prototype = level == 0 ? type : level == 1 ? distantProp(type) : farProp(type);
                 for (int i = 0; i < count; i++) add(prototype, cell.transforms, 6 * (ids[i] - cell.firstProp));
             }
         }
@@ -972,10 +1030,14 @@ public final class ForestStands implements Disposable {
         return -1;
     }
 
+    private static int farProp(int type) {
+        return type == Cover.COBBLES.ordinal() ? FAR_COBBLES : FAR_SNAG;
+    }
+
     private void drawPrototype(RenderPass pass, int type, Buffer placements, int instances) {
         var prop = props[type];
         if (prop == null) prototypes[type].draw(pass, placements, instances);
-        else prop.draw(pass, placements, instances, type == DISTANT_COBBLES || type == DISTANT_SNAG);
+        else prop.draw(pass, placements, instances, type);
     }
 
     private static int floorCapacity(int type) {
@@ -1100,20 +1162,22 @@ public final class ForestStands implements Disposable {
         float zoom = branchScale == view.branchScale ? Math.abs(focal - view.focal) / focal : 1;
         float treeFocal = focal * branchScale;
         boolean newFloor = view.floorRevision != floorRevision && (++view.floorFrames >= 6 || floor.settled());
-        if (!moveCanopy && travel < 2f && facing > .9986f && zoom < .008f && view.aspect == aspect) {
+        boolean sameHorizon = view.horizonRevision == basin.revision();
+        if (sameHorizon && !moveCanopy && travel < 2f && facing > .9986f && zoom < .008f && view.aspect == aspect) {
             if (newFloor) refreshFloor(view, reflected);
             view.deferred = false;
             return false;
         }
         // Batches cover nine extra degrees. On a small move the previous reflected batch
         // still covers the frustum for one frame; only its instance list is reused.
-        if (!moveCanopy && reflected && mainViewRebuilt && !view.deferred && travel < 2.5f && facing > .9982f
+        if (sameHorizon && !moveCanopy && reflected && mainViewRebuilt && !view.deferred && travel < 2.5f && facing > .9982f
                 && zoom < .012f && view.aspect == aspect) {
             if (newFloor) refreshFloor(view, true);
             view.deferred = true;
             return false;
         }
         view.deferred = false;
+        view.horizonRevision = basin.revision();
         view.ex = at.x();
         view.ey = at.y();
         view.ez = at.z();
@@ -1140,7 +1204,7 @@ public final class ForestStands implements Disposable {
         updateFrustum(camera, reflected);
         camera.fieldOfView(fov).update();
         if (submerged) view.collectTalus(false);
-        else view.collectGround(reflected, moveCanopy);
+        else view.collectGround(reflected, moveCanopy || !sameHorizon);
         Arrays.fill(view.reliefCount, 0);
         view.nearestTrunk = Float.POSITIVE_INFINITY;
         double ex = camera.position().x(), ey = camera.position().y(), ez = camera.position().z();
@@ -1159,7 +1223,7 @@ public final class ForestStands implements Disposable {
                     || ex - range > hi.x()
                     || ez + range < lo.z()
                     || ez - range > hi.z()) continue;
-            if (!frustum.isVisible(cell.bounds, null)) continue;
+            if (!frustum.isVisible(cell.bounds, null) || hidden(cell, reflected)) continue;
             int type = cell.cover.ordinal();
             // The mesh and its impostor must use the same camera capture throughout a blend.
             boolean splitFir = cell.cover == Cover.FIR && view.liveCanopyRadius > 0;
@@ -1192,7 +1256,8 @@ public final class ForestStands implements Disposable {
                         int form = (int) ((records[i + 4] + 1.5f) * .25f);
                         var bounds = firBounds[form];
                         double center = records[i + 1] + bounds.center() * scale;
-                        if (view.outsideFir(dx, (reflected ? -center : center) - ey, dz, scale, bounds)) continue;
+                        if (view.outsideFir(dx, (reflected ? -center : center) - ey, dz, scale, bounds,
+                                records, i, form, reflected)) continue;
                         int detailType = firType(form);
                         if (splitFir) view.put(detailType + firBatch - type, records, i);
                         else if (card) view.put(detailType + prototypes.length, records, i);
@@ -1207,10 +1272,10 @@ public final class ForestStands implements Disposable {
             // stands once. Entirely distant blocks keep their immutable GPU buffer.
             for (Cell block : view.orderedCanopy) {
                 if (Backdrop.distant(block.bounds, view.canopyX, view.canopyZ, view.liveCanopyRadius)
-                        || !frustum.isVisible(block.bounds, null)) continue;
+                        || !frustum.isVisible(block.bounds, null) || hidden(block, reflected)) continue;
                 for (Cell stand : block.stands) {
                     if (Backdrop.distant(stand.bounds, view.canopyX, view.canopyZ, view.liveCanopyRadius)
-                            && frustum.isVisible(stand.bounds, null)) {
+                            && frustum.isVisible(stand.bounds, null) && !hidden(stand, reflected)) {
                         view.outerCards.add(stand.transforms, 0, stand.transforms.length);
                     }
                 }
@@ -1429,6 +1494,18 @@ public final class ForestStands implements Disposable {
         return distance > 2.6 + wind + scale * extent;
     }
 
+    // Side and top planes alone can intersect different branches even when every
+    // vertex lies behind the eye. Project the eye plane into the tree's local frame,
+    // including the same lean and width transform as the shader. Test only meshes.
+    static boolean behindEye(double depth, double fx, double fy, double fz, double scale, SceneryMesh.FirBounds bounds,
+                             double c, double s, double stand) {
+        double lean = fx * FirCrown.leanX(stand, c) + fz * FirCrown.leanZ(stand, s);
+        double reach = bounds.footprint().extent(fx * c + fz * s, fz * c - fx * s) * FirCrown.spread(stand, c);
+        reach += lean * bounds.center() + Math.abs(fy + lean) * bounds.halfHeight();
+        // Up to 2.5 m of batch reuse, 5.1 cm of unscaled flutter, plus rounding.
+        return depth + scale * reach < -2.6;
+    }
+
     public float liveCanopyRadius(boolean reflected) {
         return views[reflected ? 1 : 0].liveCanopyRadius;
     }
@@ -1455,14 +1532,63 @@ public final class ForestStands implements Disposable {
         }
     }
 
-    public void drawCards(RenderPass pass, Camera camera, boolean reflected, int layer) {
+    /** Main color submissions for one layer. Depth, relief, shadow and reflection passes are excluded. */
+    public static final class FirDraws {
+        public final BitSet localTrees = new BitSet();
+        public int localTriangles, meshes, meshTriangles, cards, cardBatches, transitions;
+
+        void cardBatch(int count) {
+            if (count == 0) return;
+            cards += count;
+            cardBatches++;
+        }
+
+
+        public void clear() {
+            localTrees.clear();
+            localTriangles = meshes = meshTriangles = cards = cardBatches = transitions = 0;
+        }
+
+    }
+
+    /** Measure only on a debug sample. Count the trunk and needles of a placed fir once. */
+    public void measureFirs(FirDraws draws, Camera camera, int layer, float focal) {
+        var view = views[0];
+        float branchScale = view.branchScale;
+        var eye = camera.position();
+        double overhead = FirCrown.overheadGain(false, branchScale);
+        for (int form = 0; form < firNeedles.length; form++) {
+            int type = firType(form);
+            for (int outer = 0; outer <= 1; outer++) {
+                if (layer > 0 && outer == 0 || layer < 0 && outer == 1) continue;
+                var batch = view.visible[type + outer * prototypes.length];
+                if (batch == null || batch.count == 0) continue;
+                draws.meshes += batch.count;
+                draws.meshTriangles += batch.count * ((prototypes[type].count() + firNeedles[form].count()) / 3);
+                var v = batch.values;
+                for (int i = 0; i < batch.count * 6; i += 6) {
+                    double scale = v.get(i + 3);
+                    double dx = eye.x() - v.get(i), dy = eye.y() - v.get(i + 1) - 8 * scale, dz = eye.z() - v.get(i + 2);
+                    double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    if (FirCrown.inTransition(16 * scale * focal * branchScale, distance, dy, overhead)) draws.transitions++;
+                }
+            }
+        }
+    }
+
+    /** Optionally count instanced draws before per-vertex fade and depth rejection. */
+    public void drawCards(RenderPass pass, Camera camera, boolean reflected, int layer, FirDraws draws) {
         updateFrustum(camera, reflected);
         var v = views[reflected ? 1 : 0];
         if (layer < 0) {
             v.liveCards.draw(pass);
+            if (draws != null) draws.cardBatch(v.liveCards.count);
             return;
         }
-        if (layer > 0) v.outerCards.draw(pass);
+        if (layer > 0) {
+            v.outerCards.draw(pass);
+            if (draws != null) draws.cardBatch(v.outerCards.count);
+        }
         var crown = prototypes[FAR_FIR];
         pass.setVertexBuffer(crown.vertices());
         pass.setIndexBuffer(crown.indices());
@@ -1475,10 +1601,19 @@ public final class ForestStands implements Disposable {
             if (!visibleCardSize(block.bounds, eye.x(), eyeY, eye.z(), block.maxTreeHeight, treeFocal)) continue;
             if (layer > 0 && v.liveCanopyRadius > 0
                     && !Backdrop.distant(block.bounds, v.canopyX, v.canopyZ, v.liveCanopyRadius)) continue;
-            if (frustum.isVisible(block.bounds, null) && !basin.hidden(block.bounds, reflected)) {
-                pass.setVertexBuffer(1, block.instances);
-                pass.drawIndexed(crown.count(), block.count, 0, 0, 0);
+            if (!frustum.isVisible(block.bounds, null) || hidden(block, reflected)) continue;
+            // The immutable stream is ordered from the inlet outwards. Trim the
+            // tail at stand boundaries without uploading poses or splitting draws.
+            int count = block.count;
+            for (int i = block.stands.length - 1; i >= 0; i--) {
+                Cell stand = block.stands[i];
+                if (frustum.isVisible(stand.bounds, null) && !hidden(stand, reflected)) break;
+                count -= stand.count;
             }
+            if (count == 0) continue;
+            pass.setVertexBuffer(1, block.instances);
+            pass.drawIndexed(crown.count(), count, 0, 0, 0);
+            if (draws != null) draws.cardBatch(count);
         }
     }
 

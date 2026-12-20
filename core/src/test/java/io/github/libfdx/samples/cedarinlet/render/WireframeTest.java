@@ -122,6 +122,70 @@ class WireframeTest {
         assertTrue(wire.isDisposed());
     }
 
+    @Test
+    void detachedReplayPreservesBothPassesAndAllocatesEdgesOnlyForSelectedPages() {
+        var wire = new Wireframe();
+        var allocated = new ArrayList<Buffer>();
+        var device = proxy(GraphicsDevice.class, (p, method, args) -> {
+            if (method.getName().equals("writeBuffer")) return null;
+            assertEquals("createBuffer", method.getName());
+            var buffer = token(Buffer.class);
+            allocated.add(buffer);
+            return buffer;
+        });
+        var page = token(Buffer.class);
+        wire.register(page, triangles(), 1);
+        wire.register(token(Buffer.class), triangles(), 0);
+        var layout = ShaderParameterLayout.of(16, 16, ShaderParameter.of("options",
+                ShaderValueType.vector(ShaderScalarType.F32, 4), 0, 16, 16));
+        var parameters = ShaderParameterBlock.allocate(layout);
+        var water = token(RenderPipeline.class);
+        wire.configure(token(RenderPipeline.class), token(RenderPipeline.class), token(RenderPipeline.class),
+                token(RenderPipeline.class), water, token(RenderPipeline.class), parameters, layout.requireHandle("options"),
+                token(Texture.class), token(Texture.class), token(Texture.class));
+        var vertices = token(Buffer.class);
+        var instances = token(Buffer.class);
+        wire.beginInspection();
+        wire.setPipeline(token(RenderPipeline.class));
+        wire.setVertexBuffer(vertices);
+        wire.setVertexBuffer(1, instances);
+        wire.setIndexBuffer(page);
+        wire.drawIndexed(3, 7, 3, 0, 0);
+        wire.end();
+        wire.setPipeline(water);
+        wire.setVertexBuffer(vertices);
+        wire.setVertexBuffer(1, instances);
+        wire.setIndexBuffer(page);
+        wire.drawIndexed(6, 9, 0, 0, 0);
+        wire.end();
+        var seen = new ArrayList<List<Integer>>();
+        var pass = proxy(RenderPass.class, (p, method, args) -> {
+            if (method.getName().equals("setVertexBuffer"))
+                assertSame(args.length == 1 ? vertices : instances, args[args.length - 1]);
+            if (method.getName().equals("drawIndexed"))
+                seen.add(List.of((int) args[0], (int) args[1], (int) args[2]));
+            return null;
+        });
+        for (int i = 0; i < 3; i++) {
+            seen.clear();
+            wire.inspect(pass, 2400, 1080, false, false);
+            assertEquals(List.of(List.of(3, 7, 3), List.of(6, 9, 0)), seen);
+            assertEquals(2, wire.drawCount());
+            assertEquals(7, wire.reducedTriangles());
+            assertEquals(18, wire.waterTriangles());
+        }
+        assertTrue(allocated.isEmpty());
+        wire.prepareSelection(device);
+        wire.prepareSelection(device);
+        assertEquals(1, allocated.size());
+        seen.clear();
+        wire.inspect(pass, 2400, 1080, true, false);
+        assertEquals(List.of(List.of(3, 7, 3), List.of(6, 9, 0), List.of(6, 7, 6), List.of(12, 9, 0)), seen);
+        wire.finishInspection();
+        assertThrows(IllegalStateException.class, () -> wire.inspect(pass, 2400, 1080, false, false));
+        wire.dispose();
+    }
+
     private static ByteBuffer triangles() {
         return ByteBuffer.allocateDirect(12).order(ByteOrder.nativeOrder())
                 .putShort((short) 3).putShort((short) 2).putShort((short) 1)

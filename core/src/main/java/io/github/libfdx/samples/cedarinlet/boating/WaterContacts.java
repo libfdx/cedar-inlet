@@ -57,6 +57,17 @@ public final class WaterContacts implements Disposable {
         Arrays.fill(ripples, 0);
     }
 
+    /** Whether the surface shader can see a bow wave or a lingering paddle ring. */
+    public boolean hasBoatRipples(float speed) {
+        // Match the bow smoothstep in lake(). The slowest impact term is bounded by
+        // exp(-1.65 * age), which rounds to zero in f32 after 64 seconds.
+        if (Math.abs(speed) > .3f) return true;
+        for (int i = 0; i < ripples.length; i += 4) {
+            if (ripples[i + 3] != 0 && ripples[i + 2] < 64) return true;
+        }
+        return false;
+    }
+
     public void update(
             double time,
             float dt,

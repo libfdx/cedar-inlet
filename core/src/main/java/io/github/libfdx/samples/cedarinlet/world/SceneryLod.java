@@ -12,9 +12,13 @@ final class SceneryLod {
     final float spacing;
     final int[] ends;
     final float[] errors;
-    int[] offsets;
+    private int firstCell;
+    private int[] offsets;
     Buffer indices;
     LakeTerrain terrain;
+    SceneryLod coarse;
+    int coarseShift = 1;
+    int[] savings;
 
     SceneryLod(float spacing, int[] ends, float[] errors) {
         this.spacing = spacing;
@@ -22,34 +26,76 @@ final class SceneryLod {
         this.errors = errors;
     }
 
-    ByteBuffer reduce(float[] data, int first, int[] ids, int unique, OpeningBudget budget) {
-        offsets = new int[ids.length / 3 + 1];
+    // A cell may cross a 16-bit page boundary. Each page stores just the part it
+    // owns, plus a sentinel, and clips larger draw spans to its own index range.
+    int offset(int cell) {
+        return offsets[Math.clamp(cell - firstCell, 0, offsets.length - 1)];
+    }
+
+    int indexCount() {
+        return offsets[offsets.length - 1];
+    }
+
+    private int cellAt(int vertex) {
+        int cell = Arrays.binarySearch(ends, vertex + 1);
+        return cell < 0 ? -cell - 1 : cell;
+    }
+
+    ByteBuffer reduce(float[] data, int first, int[] ids, int unique, OpeningBudget budget, ByteBuffer far) {
+        firstCell = cellAt(first);
+        offsets = new int[cellAt(first + ids.length - 1) - firstCell + 2];
+        if (coarse != null) {
+            coarse.firstCell = firstCell;
+            coarse.offsets = new int[offsets.length];
+        }
         var out = ByteBuffer.allocateDirect(ids.length * 2).order(ByteOrder.nativeOrder());
         var work = new Reduction(data, ids, unique, first, spacing, terrain);
-        int cell = Arrays.binarySearch(ends, first + 1);
-        if (cell < 0) cell = -cell - 1;
+        int cell = firstCell;
         for (int begin = 0; begin < ids.length; cell++) {
             if ((cell & 15) == 0) budget.checkpoint();
             int end = Math.min(ids.length, ends[cell] - first);
-            float error = work.reduce(begin, end, out, offsets);
+            int local = cell - firstCell;
+            work.prepare(begin, end);
+            float error = work.reduce(begin, end, out, 0);
+            offsets[local + 1] = out.position() / 2;
             errors[cell] = Math.max(errors[cell], error);
+            if (coarse != null) {
+                float extra = work.reduce(begin, end, far, coarseShift);
+                coarse.offsets[local + 1] = far.position() / 2;
+                coarse.errors[cell] = Math.max(coarse.errors[cell], extra);
+                if (savings != null) {
+                    int middle = offsets[local + 1] - offsets[local];
+                    int lowest = coarse.offsets[local + 1] - coarse.offsets[local];
+                    savings[2 * cell] += (end - begin - middle) / 3;
+                    savings[2 * cell + 1] += (middle - lowest) / 3;
+                }
+            }
             begin = end;
         }
-        offsets[ids.length / 3] = out.position() / 2;
+        if (coarse != null) far.flip();
         return out.flip();
     }
 
-    void upload(GraphicsDevice device, ByteBuffer out, SceneryMesh.IndexSink inspection) {
+    void upload(GraphicsDevice device, ByteBuffer out, SceneryMesh.IndexSink inspection, int level) {
         if (out.hasRemaining()) {
             indices = device.createBuffer(BufferDescriptor.staticIndex("Distant scenery triangles", out.remaining()));
             try {
                 device.writeBuffer(indices, out);
-                if (inspection != null) inspection.register(indices, out, 1);
+                if (inspection != null) inspection.register(indices, out, level);
             } catch (RuntimeException | Error e) {
                 indices.dispose();
+                indices = null;
                 throw e;
             }
         }
+    }
+
+    void release() {
+        if (indices != null) {
+            indices.dispose();
+            indices = null;
+        }
+        if (coarse != null) coarse.release();
     }
 
     private static boolean soil(int material) {
@@ -60,6 +106,8 @@ final class SceneryLod {
         final float[] v;
         final int[] ids, source, parent, edges;
         final boolean[] locked;
+        boolean[] border;
+        int shift;
         final int[] binX, binY, binZ;
         final int first;
         final double spacing;
@@ -86,7 +134,9 @@ final class SceneryLod {
 
         void join(int a, int b) {
             a = root(a); b = root(b);
-            if (a == b || binX[a] != binX[b] || binZ[a] != binZ[b] || binY[a] != binY[b] || locked[a] && locked[b]) return;
+            if (a == b || locked[a] && locked[b]) return;
+            if ((binX[a] >> shift) != (binX[b] >> shift) || (binY[a] >> shift) != (binY[b] >> shift)
+                    || (binZ[a] >> shift) != (binZ[b] >> shift)) return;
             int pa = source[a], pb = source[b];
             int material = (int) v[pa + 8];
             int other = (int) v[pb + 8];
@@ -107,6 +157,7 @@ final class SceneryLod {
                 // Try only connected collapses that keep the winding and measured height of
                 // every incident face. Preserve the original rim where independent cells meet.
                 double limit = material == MountainBasin.MATERIAL ? 4.5 : material == SceneryMesh.EARTH ? .015 : .10;
+                if (shift > 0) limit = material == MountainBasin.MATERIAL && v[pa + 1] > 38 ? 2.25 : .125;
                 if (!terrainCollapse(remove, keep, limit)) {
                     if (locked[keep] || !terrainCollapse(keep, remove, limit)) return;
                     int swap = keep; keep = remove; remove = swap;
@@ -138,11 +189,14 @@ final class SceneryLod {
                 slopeX[t] = Math.abs(area) < 1e-9 ? 0 : (uy * vz - uz * vy) / area;
                 slopeZ[t] = Math.abs(area) < 1e-9 ? 0 : (ux * vy - uy * vx) / area;
                 if (terrain != null) {
+                    if (border == null) border = new boolean[parent.length];
+                    double low = Math.min(v[a+1], Math.min(v[b+1], v[c+1]));
+                    double high = Math.max(v[a+1], Math.max(v[b+1], v[c+1]));
+                    if (low <= .12 && high >= -.12) border[ids[i]] = border[ids[i+1]] = border[ids[i+2]] = true;
                     double x = (v[a] + v[b] + v[c]) / 3., z = (v[a+2] + v[b+2] + v[c+2]) / 3.;
                     double radius = Math.max(Math.hypot(v[a]-x,v[a+2]-z),
                             Math.max(Math.hypot(v[b]-x,v[b+2]-z),Math.hypot(v[c]-x,v[c+2]-z)));
-                    if (terrain.supportsScenery((int) v[a+8], x, z, radius,
-                            Math.min(v[a+1], Math.min(v[b+1], v[c+1])), Math.max(v[a+1], Math.max(v[b+1], v[c+1])))) {
+                    if (terrain.supportsScenery((int) v[a+8], x, z, radius, low, high)) {
                         // A collapse along a face's own plane can still erase the face and let a
                         // neighbouring slope extend underneath its scenery. Keep the supporting triangle.
                         locked[ids[i]] = locked[ids[i+1]] = locked[ids[i+2]] = true;
@@ -161,7 +215,7 @@ final class SceneryLod {
                 boolean grass = v[p + 8] == SceneryMesh.FOREST_SOIL || v[p + 8] == MountainBasin.MATERIAL
                         && v[p + 1] < 850 && v[p + 1] > -30 && (int) (v[p + 11] * 255 + .5) >= 8
                         && slopeX[t] * slopeX[t] + slopeZ[t] * slopeZ[t] < 1.10;
-                if (Math.abs(v[dest + 1] - height) > (grass ? .008 : limit)) return false;
+                if (Math.abs(v[dest + 1] - height) > (grass && shift == 0 ? .008 : limit)) return false;
                 int a = root(ids[3 * t]), b = root(ids[3 * t + 1]), c = root(ids[3 * t + 2]);
                 a = source[a == remove ? keep : a]; b = source[b == remove ? keep : b]; c = source[c == remove ? keep : c];
                 double area = (v[b] - v[a]) * (v[c + 2] - v[a + 2]) - (v[b + 2] - v[a + 2]) * (v[c] - v[a]);
@@ -174,7 +228,7 @@ final class SceneryLod {
             return Math.min(a, b) << 16 | Math.max(a, b);
         }
 
-        float reduce(int begin, int end, ByteBuffer out, int[] offsets) {
+        void prepare(int begin, int end) {
             int n = 0;
             int cellStart = (first + begin) * SceneryMesh.FLOATS;
             for (int i = begin; i < end; i++) {
@@ -182,6 +236,7 @@ final class SceneryLod {
                 // Adjacent triangles share vertices. Initialize each once for this cell.
                 if (source[id] < cellStart) {
                     parent[id] = id;
+                    if (border != null) border[id] = false;
                     source[id] = p;
                     double step = mat == SceneryMesh.FOREST_SOIL ? Math.min(spacing, 3.) : spacing;
                     int wood = SceneryMesh.timberMaterial(mat);
@@ -206,8 +261,26 @@ final class SceneryLod {
             for (int i = 0; i < n;) {
                 int k = i + 1;
                 while (k < n && edges[k] == edges[i]) k++;
-                if (k == i + 1) { locked[edges[i] >>> 16] = true; locked[edges[i] & 65535] = true; }
+                if (k == i + 1) {
+                    int a = edges[i] >>> 16, b = edges[i] & 65535;
+                    locked[a] = locked[b] = true;
+                    if (border != null) border[a] = border[b] = true;
+                }
                 i = k;
+            }
+        }
+
+        float reduce(int begin, int end, ByteBuffer out, int shift) {
+            this.shift = shift;
+            boolean far = shift > 0;
+            if (far && terrain != null) {
+                // Continue the same connected reduction. Keep the cell/page rim and the waterline,
+                // relaxing root locks only when their projected displacement is subpixel.
+                for (int i = begin; i < end; i++) locked[ids[i]] = false;
+                for (int i = begin; i < end; i++) {
+                    int id = ids[i];
+                    if (border == null || border[id] || !soil((int) v[source[id] + 8])) locked[root(id)] = true;
+                }
             }
             for (int i = begin; i < end; i += 3) {
                 join(ids[i], ids[i + 1]); join(ids[i + 1], ids[i + 2]); join(ids[i + 2], ids[i]);
@@ -234,12 +307,11 @@ final class SceneryLod {
                 }
             }
             for (int i = begin; i < end; i += 3) {
-                offsets[i / 3] = out.position() / 2;
                 int a = ids[i], b = ids[i + 1], c = ids[i + 2];
                 if (valid) { a = root(a); b = root(b); c = root(c); }
                 if (a != b && b != c && a != c) out.putShort((short) a).putShort((short) b).putShort((short) c);
             }
-            return valid ? (float) error : 0;
+            return valid ? (float) error : far ? Float.POSITIVE_INFINITY : 0;
         }
     }
 

@@ -192,16 +192,29 @@ public final class SceneryMesh {
 
     /** Partition opaque wood from alpha-tested needles without splitting triangles. */
     public int partitionNeedles(int first) {
-        return partition(first, material -> material == PINE || material == 31);
+        return partitionNeedles(first, null);
+    }
+
+    int partitionNeedles(int first, int[] treeIds) {
+        return partition(first, material -> material == PINE || material == 31, treeIds);
     }
 
     /** Move whole triangles whose material matches the predicate to the suffix. Return its first vertex. */
     int partition(int first, IntPredicate suffix) {
+        return partition(first, suffix, null);
+    }
+
+    private int partition(int first, IntPredicate suffix, int[] treeIds) {
         int boundary = first;
         for (int i = first; i < count(); i += 3) {
             if ((i & 16383) == 0) budget.checkpoint();
             if (suffix.test((int) data[i * FLOATS + 8])) continue;
             if (boundary != i) {
+                if (treeIds != null) {
+                    int tree = treeIds[boundary / 3];
+                    treeIds[boundary / 3] = treeIds[i / 3];
+                    treeIds[i / 3] = tree;
+                }
                 for (int j = 0; j < 3 * FLOATS; j++) {
                     float old = data[boundary * FLOATS + j];
                     data[boundary * FLOATS + j] = data[i * FLOATS + j];
@@ -268,12 +281,41 @@ public final class SceneryMesh {
         }
     }
 
-    record FirBounds(float radius, float center, float halfHeight) {}
+    record FirBounds(float radius, float center, float halfHeight, CrownFootprint footprint) {}
+
+    /** Eight supporting planes around a rigged prototype, including its full wind excursion. */
+    static final class CrownFootprint {
+        private final double[] limits = new double[8];
+
+        void include(double x, double z, double bend) {
+            // The rig moves after crown scaling. Inflate in model space using the minimum
+            // width (.78) and a unit gust. The diagonal plane normals have length sqrt(2).
+            double sway = bend / .78;
+            for (int i = 0; i < 2; i++) {
+                double u = i == 0 ? x : -x;
+                limits[i] = Math.max(limits[i], u + sway);
+                limits[2 + i] = Math.max(limits[2 + i], (i == 0 ? z : -z) + sway);
+                limits[4 + i] = Math.max(limits[4 + i], u + z + Math.sqrt(2) * sway);
+                limits[6 + i] = Math.max(limits[6 + i], u - z + Math.sqrt(2) * sway);
+            }
+        }
+
+        double extent(double nx, double nz) {
+            int x = nx < 0 ? 1 : 0, z = nz < 0 ? 1 : 0;
+            double a = Math.abs(nx), b = Math.abs(nz), diagonal = Math.min(a, b);
+            // Express the normal as a positive combination of its two neighbouring
+            // planes. This is an upper bound even for an asymmetric branch.
+            return (a - diagonal) * limits[x] + (b - diagonal) * limits[2 + z]
+                    + diagonal * limits[4 + x + 2 * z];
+        }
+
+    }
 
     // Measure the assembled trunk and needles before packing splits them. In shore.wgsl
     // crownWidth <= 1.22 and the horizontal lean per metre is at most .048 + |(.018, -.015)|.
     // The survey shader uses the resting pose, so these bounds hold for every rotation.
     FirBounds firBounds(int first) {
+        var footprint = new CrownFootprint();
         double radius = 0;
         float min = Float.POSITIVE_INFINITY, max = Float.NEGATIVE_INFINITY;
         for (int i = first * FLOATS; i < used; i += FLOATS) {
@@ -281,8 +323,11 @@ public final class SceneryMesh {
             min = Math.min(min, y);
             max = Math.max(max, y);
             radius = Math.max(radius, 1.22 * Math.sqrt(x * x + z * z) + .072 * Math.abs(y));
+            // Decode the actual rig band just like decodeSurface in the vertex shader.
+            double bend = Math.max(0, Math.floor((data[i + 6] + 2.) / 16.) - 1) / 128.;
+            footprint.include(x, z, bend);
         }
-        return new FirBounds((float) radius + .02f, (max + min) * .5f, (max - min) * .5f + .02f);
+        return new FirBounds((float) radius + .02f, (max + min) * .5f, (max - min) * .5f + .02f, footprint);
     }
 
     public float[] copyVertices() {
@@ -300,7 +345,11 @@ public final class SceneryMesh {
     }
 
     SceneryCells treeCells(int begin, int end, int metres) {
-        return new SceneryCells(data, begin, end, metres, budget, true);
+        return treeCells(begin, end, metres, null);
+    }
+
+    SceneryCells treeCells(int begin, int end, int metres, int[] treeIds) {
+        return new SceneryCells(data, begin, end, metres, budget, true, treeIds);
     }
 
     PebbleRidge pebbleRidge(int begin) {
@@ -491,17 +540,19 @@ public final class SceneryMesh {
             indices.putShort((short) ids[i]);
         }
         budget.checkpoint();
-        ByteBuffer distant = lod == null ? null : lod.reduce(data, first, ids, next, budget);
+        ByteBuffer coarse = lod == null || lod.coarse == null ? null
+                : ByteBuffer.allocateDirect(length * 2).order(ByteOrder.nativeOrder());
+        ByteBuffer distant = lod == null ? null : lod.reduce(data, first, ids, next, budget, coarse);
         used = first * FLOATS;
-        return new Packed(unique.flip(), indices.flip(), lod, distant, inspection, level);
+        return new Packed(unique.flip(), indices.flip(), lod, distant, coarse, inspection, level);
     }
 
     /** The boundary between CPU packing and device access, including wireframe registration. */
     record Packed(ByteBuffer vertices, ByteBuffer triangles, SceneryLod lod, ByteBuffer distant,
-                  IndexSink inspection, int level) {
+                  ByteBuffer coarse, IndexSink inspection, int level) {
         DistanceModel uploadModel(GraphicsDevice device, float animationMargin) {
             var full = upload(device);
-            return new DistanceModel(full, lod.indices, lod.offsets[lod.offsets.length - 1], animationMargin * lod.errors[0]);
+            return new DistanceModel(full, lod.indices, lod.indexCount(), animationMargin * lod.errors[0]);
         }
 
         Indexed upload(GraphicsDevice device) {
@@ -517,11 +568,13 @@ public final class SceneryMesh {
                 device.writeBuffer(v, vertices);
                 device.writeBuffer(index, triangles);
                 if (sink != null) sink.register(index, triangles, level);
-                if (lod != null) lod.upload(device, distant, sink);
+                if (lod != null) lod.upload(device, distant, sink, 1);
+                if (coarse != null) lod.coarse.upload(device, coarse, sink, 2);
                 return new Indexed(v, index, length);
             } catch (RuntimeException | Error e) {
                 v.dispose();
                 if (index != null) index.dispose();
+                if (lod != null) lod.release();
                 throw e;
             }
         }

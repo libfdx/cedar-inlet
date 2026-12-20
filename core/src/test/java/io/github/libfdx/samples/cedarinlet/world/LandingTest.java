@@ -21,10 +21,13 @@ final class LandingTest {
         var trees = new SceneryMesh();
         new AlpineShore(trees, null).forest(new ForestStands(lake));
         assertFalse(lake.nearTrunk(-4.1, -12.7, .4), "A live tree was planted in the surf");
+        int firstNeedle = trees.partitionNeedles(0);
         float[] v = trees.copyVertices();
         int overPath = 0, onBank = 0;
         double[] gusts = {-.36, 1};
         for (int i = 0; i < v.length; i += SceneryMesh.FLOATS) {
+            // The two dedicated vertex shaders rely on these single-material batches.
+            assertEquals(i < firstNeedle * SceneryMesh.FLOATS ? 13f : 4f, v[i + 8]);
             double y = v[i + 1];
             if (y > 6) continue;
             boolean needles = v[i + 8] == SceneryMesh.PINE;

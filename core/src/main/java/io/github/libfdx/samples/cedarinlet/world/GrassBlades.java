@@ -11,4 +11,12 @@ final class GrassBlades {
 
     private GrassBlades() {}
 
+    // grassSurface collapses each stand at 2.0 (mirror 1.52) times focal length,
+    // scaled by its yaw. The grass list can outlive an 8 m / 1% move, then the
+    // enclosing view another 2.5 m / 1.2%. Cover both at the shortest yaw scale.
+    static double visibleRange(float focal, boolean reflected) {
+        return (reflected ? 1.52 : 2.) * 1.025 + 11 / (.88 * focal);
+    }
+
+
 }

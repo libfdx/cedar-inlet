@@ -43,9 +43,9 @@ public final class TouchControls {
         return movement;
     }
 
-    public void options(UiScope ui, UiRoot root, float x, float y, float width, float height, float gap) {
+    public void options(UiScope ui, UiRoot root) {
         ui.button(mirrored ? "Stick on right" : "Stick on left",
-                Ui.modifier().offset(x, y).size(width, height).style("inletSettings"), () -> {
+                Ui.modifier().fill().style("inletSettings"), () -> {
                     mirrored = !mirrored;
                     save(root);
                 });
@@ -54,7 +54,7 @@ public final class TouchControls {
             case FLOATING -> "Floating";
             case DYNAMIC -> "Dynamic";
         };
-        ui.button(label + " stick", Ui.modifier().offset(x + width + gap, y).size(width, height)
+        ui.button(label + " stick", Ui.modifier().fill()
                 .style("inletSettings"), () -> {
                     mode = switch (mode) {
                         case FIXED -> Mode.FLOATING;

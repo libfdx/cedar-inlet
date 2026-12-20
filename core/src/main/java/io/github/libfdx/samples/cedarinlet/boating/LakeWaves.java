@@ -22,6 +22,8 @@ public final class LakeWaves {
             2.40, .47, spectrum);
     /** Conservative vertical extent of the wind surface plus the signed, one-metre wake field. */
     public static final float SURFACE_BOUND = 1.01f + (float) OPEN.heightBound();
+    /** Merged vertex pitch where even long swells use shading alone. */
+    public static final int FLAT_SPACING = 16;
     /** Square bathymetry tiles, with world-space radii in metres. */
     public static final int BED_SIZE = 1024, LOCAL_BED_RADIUS = 54, BASIN_BED_RADIUS = 640;
     /** The second local tile has four times the linear resolution, fading out six metres from the eye. */
@@ -35,7 +37,8 @@ public final class LakeWaves {
     }
 
     public static String shaderConstants() {
-        var source = new StringBuilder(OPEN.wgsl());
+        // Use fixed band indices for the live surface between the fine grid and the distant slope map.
+        var source = new StringBuilder(OPEN.wgslUnrolled());
         RiverCurrent.shaderConstants(source);
         return source.append("const PIER = vec4f(").append(Landing.PIER_X).append(", ")
                 .append(Landing.PIER_Z).append(", ").append(Landing.PIER_WIDTH).append(", ")
@@ -52,6 +55,7 @@ public final class LakeWaves {
                 .append(";\nconst BED_DETAIL_RANGE = ").append(BED_DETAIL_RANGE).append(".0")
                 .append(";\nconst BASIN_BED_RADIUS = ").append(BASIN_BED_RADIUS).append(".0")
                 .append(";\nconst BED_RANGE = ").append(BED_RANGE).append(".0")
+                .append(";\nconst FLAT_SPACING = ").append(FLAT_SPACING).append(".0")
                 .append(";\nconst WATER_HEIGHT_BOUND = ").append((int) Math.ceil(SURFACE_BOUND * 10000.)).append("e-4;\n").toString();
     }
 

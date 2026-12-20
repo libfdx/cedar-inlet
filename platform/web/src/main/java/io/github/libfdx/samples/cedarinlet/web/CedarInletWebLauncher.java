@@ -23,7 +23,9 @@ public final class CedarInletWebLauncher {
         var store = new WebShaderCacheStore("cedar-inlet-shaders", 32 * 1024 * 1024);
         var shaders = new ShaderArtifactCache(store);
         var provider = gpu ? new WebWGPUProvider().configuration(new WGPUConfiguration()
-                .backend(WGPUBackend.WEBGPU).shaderCache(shaders)) : new WebGLProvider().shaderCache(shaders);
+                .backend(WGPUBackend.WEBGPU).webMaxFramesInFlight(touch ? 4 : 0, touch ? 32 : 0)
+                .shaderCache(shaders)) : new WebGLProvider()
+                .frameFenceInterval(touch ? 1 : 0).shaderCache(shaders);
         WebApplicationConfig config = new WebApplicationConfig()
                 .title("Cedar Inlet").size(0, 0).canvasId("libfdx-canvas")
                 .deferAssets(CedarInletApplication.streamedWebAssets())

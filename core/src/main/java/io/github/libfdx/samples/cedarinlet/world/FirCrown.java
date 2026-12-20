@@ -77,7 +77,11 @@ public enum FirCrown {
 
     // Match the standing width and lean applied to both meshes and cards in transformSurface.
     static double stand(SceneryMesh.Point root) {
-        return .5 + .5 * Math.sin(.012 * root.x() + .016 * root.z() + .7 * Math.sin(.027 * root.z()));
+        return stand(root.x(), root.z());
+    }
+
+    static double stand(double x, double z) {
+        return .5 + .5 * Math.sin(.012 * x + .016 * z + .7 * Math.sin(.027 * z));
     }
 
     static double spread(double stand, double c) {
@@ -118,6 +122,12 @@ public enum FirCrown {
 
     static boolean needsCard(double heightTimesFocal, double distance) {
         return TRANSITION.needsImpostor(heightTimesFocal, distance);
+    }
+
+    static boolean inTransition(double heightTimesFocal, double distance, double eyeAbove, double overhead) {
+        double range = Math.max(1., distance);
+        double pixels = TRANSITION.projectedHeight(heightTimesFocal / range, eyeAbove / range, overhead);
+        return pixels > CARD_HEIGHT && pixels < MESH_HEIGHT;
     }
 
     public static String shaderConstants() {

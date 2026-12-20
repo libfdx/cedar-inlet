@@ -9,14 +9,20 @@ import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.RenderPass;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.g3d.FrustumCuller3D;
+import io.github.libfdx.graphics.g3d.lod.InstanceLodView;
 import io.github.libfdx.math.BoundingBox;
 import io.github.libfdx.math.Vector3;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.BitSet;
 
 public final class SceneryCells implements Disposable {
+    private static final InstanceLodView.ScreenError DETAIL = new InstanceLodView.ScreenError(1.35, 1.65);
+    private static final InstanceLodView.ScreenError DISTANT = new InstanceLodView.ScreenError(.75, .95);
+    private static final int LEVELS = 3;
+
     /** Optional camera-pass diagnostic for the same terrain cells before and after LOD selection. */
     public interface TerrainInspection {
         void terrainRange(int originalTriangles, int submittedTriangles);
@@ -30,14 +36,20 @@ public final class SceneryCells implements Disposable {
     private SceneryMesh.Indexed[] pages;
     private Buffer[] direct;
     private int lastElements;
+    private BitSet[] treesByCell;
     private SceneryMesh.Packed[] pending;
     private int uploaded;
     private SceneryLod[] reduced;
     private float[] errors;
-    private boolean[][] distantCells;
+    private float[] coarseErrors;
+    private int[] savings;
+    private byte[][] distantCells;
     private float nearRange;
     private int origin;
     public BasinVisibility basin;
+    boolean nearRowsFirst;
+    private boolean testTerrain;
+    private final BasinVisibility.VisibilityCache horizon = new BasinVisibility.VisibilityCache();
     private boolean disposed;
     private record Cell(int start, int end, BoundingBox bounds, BoundingBox reflected) {
         Cell(int start, int end, BoundingBox bounds) {
@@ -58,10 +70,10 @@ public final class SceneryCells implements Disposable {
     }
 
     SceneryCells(float[] data, int begin, int end, int metres, OpeningBudget budget) {
-        this(data, begin, end, metres, budget, false);
+        this(data, begin, end, metres, budget, false, null);
     }
 
-    SceneryCells(float[] data, int begin, int end, int metres, OpeningBudget budget, boolean trees) {
+    SceneryCells(float[] data, int begin, int end, int metres, OpeningBudget budget, boolean trees, int[] treeIds) {
         if (end == begin) return;
         float minY = Float.POSITIVE_INFINITY, maxY = -minY;
         float minX = Float.POSITIVE_INFINITY, minZ = minX, maxX = -minX, maxZ = -minX;
@@ -87,6 +99,7 @@ public final class SceneryCells implements Disposable {
         int[] stops = new int[columns * rows * bands],
                 dest = new int[stops.length],
                 keys = new int[(end - begin) / 3];
+        if (treeIds != null) treesByCell = new BitSet[stops.length];
         for (int i = 0; i < keys.length; i++) {
             if ((i & 16383) == 0) budget.checkpoint();
             int a = begin * SceneryMesh.FLOATS + i * STRIDE,
@@ -100,6 +113,11 @@ public final class SceneryCells implements Disposable {
             if (trees) {
                 double y = (data[a + 1] + (double) data[b + 1] + data[c + 1]) / 3.;
                 keys[i] += columns * rows * Math.clamp((int) ((y - minY) / bandHeight), 0, bands - 1);
+            }
+            if (treeIds != null) {
+                int cell = keys[i];
+                if (treesByCell[cell] == null) treesByCell[cell] = new BitSet();
+                treesByCell[cell].set(treeIds[begin / 3 + i]);
             }
             stops[keys[i]]++;
         }
@@ -149,6 +167,7 @@ public final class SceneryCells implements Disposable {
                 z0 = Math.min(z0, data[i + 2]);
                 z1 = Math.max(z1, data[i + 2]);
             }
+            if (treeIds != null) treesByCell[cells.size()] = treesByCell[cell];
             cells.add(
                     new Cell(
                             first,
@@ -157,6 +176,7 @@ public final class SceneryCells implements Disposable {
                                     Vector3.of(x0 - padding, y0 - .12f, z0 - padding),
                                     Vector3.of(x1 + padding, y1 + .12f, z1 + padding))));
         }
+        horizon.reserve(cells.size());
         // Cells are in grid order. Reject a strip with one bounds test before
         // visiting its individual cells, preserving contiguous index ranges.
         for (int first = 0; first < cells.size(); first += 16) {
@@ -205,6 +225,10 @@ public final class SceneryCells implements Disposable {
     }
 
     void pack(SceneryMesh mesh, int begin, float spacing, float minDistance, LakeTerrain terrain) {
+        pack(mesh, begin, spacing, minDistance, terrain, terrain == null ? 0 : 1);
+    }
+
+    void pack(SceneryMesh mesh, int begin, float spacing, float minDistance, LakeTerrain terrain, int coarseShift) {
         origin = begin;
         int length = mesh.count() - begin;
         pages = new SceneryMesh.Indexed[(length + PAGE_VERTICES - 1) / PAGE_VERTICES];
@@ -213,14 +237,23 @@ public final class SceneryCells implements Disposable {
         if (spacing > 0) {
             for (int i = 0; i < ends.length; i++) ends[i] = cells.get(i).end;
             errors = new float[ends.length];
-            distantCells = new boolean[2][ends.length];
+            if (coarseShift > 0) {
+                coarseErrors = new float[ends.length];
+                savings = new int[2 * ends.length];
+            }
+            distantCells = new byte[2][ends.length];
             reduced = new SceneryLod[pages.length];
             nearRange = minDistance;
         }
         // Extracting a suffix releases its slots in the builder for the next part of the scene.
         for (int i = pages.length - 1; i >= 0; i--) {
             SceneryLod lod = reduced == null ? null : new SceneryLod(spacing, ends, errors);
-            if (lod != null) lod.terrain = terrain;
+            if (lod != null && coarseErrors != null) {
+                lod.terrain = terrain;
+                lod.coarseShift = coarseShift;
+                lod.coarse = new SceneryLod(spacing, ends, coarseErrors);
+                lod.savings = savings;
+            }
             pending[i] = mesh.pack(begin + i * PAGE_VERTICES, lod, 0);
             if (reduced != null) reduced[i] = lod;
         }
@@ -236,10 +269,13 @@ public final class SceneryCells implements Disposable {
         if (uploaded < pages.length) {
             var source = pending[uploaded];
             if (scratch != null) {
-                if (direct == null) direct = new Buffer[2 * pages.length];
-                direct[2 * uploaded] = expand(device, source.vertices(), source.triangles(), scratch);
+                if (direct == null) direct = new Buffer[LEVELS * pages.length];
+                int base = LEVELS * uploaded;
+                direct[base] = expand(device, source.vertices(), source.triangles(), scratch);
                 if (source.distant() != null && source.distant().hasRemaining())
-                    direct[2 * uploaded + 1] = expand(device, source.vertices(), source.distant(), scratch);
+                    direct[base + 1] = expand(device, source.vertices(), source.distant(), scratch);
+                if (source.coarse() != null && source.coarse().hasRemaining())
+                    direct[base + 2] = expand(device, source.vertices(), source.coarse(), scratch);
             } else {
                 pages[uploaded] = trial ? source.upload(device, null) : source.upload(device);
             }
@@ -261,14 +297,13 @@ public final class SceneryCells implements Disposable {
             if (!accepted) {
                 pages[i].dispose();
                 pages[i] = null;
-                if (lod != null && lod.indices != null) {
-                    lod.indices.dispose();
-                    lod.indices = null;
-                }
+                if (lod != null) lod.release();
             } else if (source.inspection() != null) {
                 source.inspection().register(pages[i].indices(), source.triangles(), source.level());
                 if (lod != null && lod.indices != null)
                     source.inspection().register(lod.indices, source.distant(), 1);
+                if (lod != null && lod.coarse != null && lod.coarse.indices != null)
+                    source.inspection().register(lod.coarse.indices, source.coarse(), 2);
             }
         }
         if (accepted) pending = null;
@@ -302,7 +337,26 @@ public final class SceneryCells implements Disposable {
         return lastElements;
     }
 
-    private int drawRange(RenderPass pass, int begin, int end, boolean distant, int boundPageAndLod) {
+    // Resolve compatible levels across the frustum first. Skipping a hidden neighbour
+    // earlier changes the chosen level and the hysteresis history at a visible edge.
+    private int drawVisible(RenderPass pass, int first, int last, int level, int binding,
+                            boolean reflection, BitSet submittedTrees) {
+        boolean countTrees = submittedTrees != null && treesByCell != null;
+        if (!testTerrain && !countTrees) return drawRange(pass, first, last, level, binding);
+        int begin = first;
+        for (int i = first; i < last; i++) {
+            if (testTerrain && horizon.hidden(basin, cells.get(i).bounds, i, reflection)) {
+                if (begin < i) binding = drawRange(pass, begin, i, level, binding);
+                begin = i + 1;
+            } else if (countTrees) submittedTrees.or(treesByCell[i]);
+        }
+        if (begin < last) binding = drawRange(pass, begin, last, level, binding);
+        return binding;
+    }
+
+    private int drawRange(RenderPass pass, int first, int last, int level, int boundPageAndLod) {
+        int begin = cells.get(first).start;
+        int end = cells.get(last - 1).end;
         if (pages == null) {
             pass.draw(end - begin, 1, begin, 0);
             return boundPageAndLod;
@@ -314,22 +368,22 @@ public final class SceneryCells implements Disposable {
             int count = Math.min(end - begin, (direct == null ? page.count() : PAGE_VERTICES) - offset);
             int start = offset, elements = count;
             Buffer indices = direct == null ? page.indices() : null;
-            if (distant) {
-                var lod = reduced[index];
-                start = lod.offsets[offset / 3];
-                elements = lod.offsets[(offset + count) / 3] - start;
+            if (level != 0) {
+                var lod = level == 1 ? reduced[index] : reduced[index].coarse;
+                start = lod.offset(first);
+                elements = lod.offset(last) - start;
                 indices = lod.indices;
             }
             if (pass instanceof TerrainInspection inspection && reduced != null && reduced[index].terrain != null)
                 inspection.terrainRange(count / 3, elements / 3);
             if (elements > 0) {
-                int binding = 2 * index + (distant ? 1 : 0);
+                int binding = LEVELS * index + level;
                 if (direct != null) {
                     if (binding != boundPageAndLod) pass.setVertexBuffer(direct[binding]);
-                    if (pass instanceof TerrainInspection inspection) inspection.directTriangles(elements, start, distant ? 1 : 0);
+                    if (pass instanceof TerrainInspection inspection) inspection.directTriangles(elements, start, level);
                     else pass.draw(elements, 1, start, 0);
                 } else {
-                    if ((boundPageAndLod >> 1) != index) pass.setVertexBuffer(page.vertices());
+                    if (boundPageAndLod < 0 || boundPageAndLod / LEVELS != index) pass.setVertexBuffer(page.vertices());
                     if (binding != boundPageAndLod) pass.setIndexBuffer(indices);
                     pass.drawIndexed(elements, 1, start, 0, 0);
                 }
@@ -350,7 +404,7 @@ public final class SceneryCells implements Disposable {
     public void dispose() {
         if (disposed) return;
         if (direct != null) for (var buffer : direct) if (buffer != null) buffer.dispose();
-        if (reduced != null) for (var lod : reduced) if (lod != null && lod.indices != null) lod.indices.dispose();
+        if (reduced != null) for (var lod : reduced) if (lod != null) lod.release();
         if (pages != null)
             for (var page : pages)
                 if (page != null) page.dispose();
@@ -366,13 +420,13 @@ public final class SceneryCells implements Disposable {
             float x,
             float z,
             float range) {
-        draw(pass, camera, reflection, shadow, x, z, range, 0, 0, 0, null);
+        draw(pass, camera, reflection, shadow, x, z, range, 0, 0, 0, null, null);
     }
 
     /** Intersect both strip and cell bounds with the actual light volume when available. */
     public void drawSurvey(RenderPass pass, Camera camera, float x, float z, float range,
                            ForestStands.LocalProjection volume) {
-        draw(pass, camera, false, true, x, z, range, 0, 0, 0, volume);
+        draw(pass, camera, false, true, x, z, range, 0, 0, 0, volume, null);
     }
 
     public void drawLayer(RenderPass pass, Camera camera, boolean reflection, float x, float z,
@@ -383,63 +437,105 @@ public final class SceneryCells implements Disposable {
     /** Select LOD in the pixels of the actual view, including reduced reflection and cached targets. */
     public void drawLayer(RenderPass pass, Camera camera, boolean reflection, float x, float z,
             int layer, float liveRadius, float focalPixels) {
-        draw(pass, camera, reflection, false, x, z, 0, layer, liveRadius, focalPixels, null);
+        drawLayer(pass, camera, reflection, x, z, layer, liveRadius, focalPixels, null);
+    }
+
+    /** Accumulate tree IDs from admitted cells across the trunk and foliage draws when requested. */
+    public void drawLayer(RenderPass pass, Camera camera, boolean reflection, float x, float z,
+            int layer, float liveRadius, float focalPixels, BitSet submittedTrees) {
+        draw(pass, camera, reflection, false, x, z, 0, layer, liveRadius, focalPixels, null, submittedTrees);
+    }
+
+    /** For effects with a radial shader cutoff. Live/cached layers keep their separate horizontal split. */
+    public void drawWithin(RenderPass pass, Camera camera, boolean reflected, float range, float focalPixels) {
+        if (range > 0) draw(pass, camera, reflected, false, 0, 0, range, 0, 0, focalPixels, null, null);
+    }
+
+    private void updateView(Camera camera) {
+        view.update(camera);
+        var eye = camera.position();
+        // A floor reflection or an independent capture can use a different eye.
+        testTerrain = basin != null && basin.covers(eye.x(), eye.y(), eye.z());
     }
 
     public boolean hasSurfaceWithin(Camera camera, boolean reflected, float range) {
-        view.update(camera);
+        updateView(camera);
         for (int i = 0; i < strips.size(); i++) {
             Cell strip = strips.get(i);
             if (distant(strip.bounds, camera, reflected, range) || !visible(strip, reflected, false, 0, 0, 0)) continue;
             for (int j = strip.start; j < strip.end; j++) {
                 Cell cell = cells.get(j);
-                if (!distant(cell.bounds, camera, reflected, range) && visible(cell, reflected, false, 0, 0, 0)) return true;
+                if (!distant(cell.bounds, camera, reflected, range) && visible(cell, reflected, false, 0, 0, 0)
+                        && (!testTerrain || !horizon.hidden(basin, cell.bounds, j, reflected))) return true;
             }
         }
         return false;
     }
 
     private void draw(RenderPass pass, Camera camera, boolean reflection, boolean shadow,
-            float x, float z, float range, int layer, float liveRadius, float focalPixels, ForestStands.LocalProjection volume) {
+            float x, float z, float range, int layer, float liveRadius, float focalPixels, ForestStands.LocalProjection volume,
+            BitSet submittedTrees) {
         lastElements = 0;
         if (cells.isEmpty() || layer < 0 && liveRadius == 0) return;
-        if (!shadow) view.update(camera);
+        if (shadow) testTerrain = false;
+        else updateView(camera);
         boolean useLod = !shadow && reduced != null;
         double focal = focalPixels;
         if (useLod && focal <= 0) focal = camera.viewportHeight() * .5 / Math.tan(Math.toRadians(camera.fieldOfView()) * .5);
-        boolean distant = false;
+        int currentLevel = 0, minimumLevel = 0;
         int first = 0, last = 0;
         int boundPageAndLod = -1;
         // The basin is stored in increasing world Z. Visit the nearer rows first so
         // the depth test can reject terrain behind them. Merge the same index spans
         // in either direction, keeping the triangle order inside each span intact.
-        boolean backward = basin != null && !shadow && camera.direction().z() < 0;
+        boolean backward = nearRowsFirst && !shadow && camera.direction().z() < 0;
+        boolean radial = !shadow && range > 0;
         int step = backward ? -1 : 1;
         for (int j = backward ? strips.size() - 1 : 0; j >= 0 && j < strips.size(); j += step) {
             Cell strip = strips.get(j);
+            if (radial && distant(strip.bounds, camera, reflection, range)) continue;
             if (layer < 0 && Backdrop.distant(strip.bounds, x, z, liveRadius)) continue;
             if (!visible(strip, reflection, shadow, x, z, range) || volume != null && !volume.intersects(strip.bounds, x, z)) continue;
             for (int i = backward ? strip.end - 1 : strip.start; i >= strip.start && i < strip.end; i += step) {
                 Cell cell = cells.get(i);
+                if (radial && distant(cell.bounds, camera, reflection, range)) continue;
                 if (layer != 0 && (liveRadius == 0 || Backdrop.distant(cell.bounds, x, z, liveRadius)) != (layer > 0)) continue;
                 if (!visible(cell, reflection, shadow, x, z, range) || volume != null && !volume.intersects(cell.bounds, x, z)) continue;
-                boolean low = volume != null && reduced != null && volume.withinHalfTexel(errors[i]);
+                int level = volume != null && reduced != null && volume.withinHalfTexel(errors[i]) ? 1 : 0;
                 if (useLod) {
                     var levels = distantCells[reflection ? 1 : 0];
-                    double pixels = levels[i] ? 1.65 : 1.35;
-                    low = distant(cell.bounds, camera, reflection, Math.max(nearRange, errors[i] * focal / pixels));
-                    levels[i] = low;
+                    double distance = distanceSquared(cell.bounds, camera, reflection);
+                    if (distance > nearRange * nearRange && DETAIL.reduced(distance, errors[i] * focal, levels[i] > 0)) {
+                        level = 1;
+                        if (coarseErrors != null && distance > 320 * 320
+                                && DISTANT.reduced(distance, coarseErrors[i] * focal, levels[i] == 2)) level = 2;
+                    }
+                    levels[i] = (byte) level;
                 }
-                if ((backward ? cell.end != first : cell.start != last) || low != distant) {
-                    if (last > first) boundPageAndLod = drawRange(pass, first, last, distant, boundPageAndLod);
-                    first = cell.start;
-                    last = cell.end;
-                } else if (backward) first = cell.start;
-                else last = cell.end;
-                distant = low;
+                // Keep one contiguous draw whenever a finer index range costs very little.
+                // The intersection can only increase detail, never exceed a cell's error limit.
+                int minimum = level;
+                if (useLod && savings != null) {
+                    if (minimum == 2 && savings[2 * i + 1] < 24) minimum = 1;
+                    if (minimum == 1 && savings[2 * i] < 12) minimum = 0;
+                }
+                if (last == first || (backward ? i + 1 != first : i != last)
+                        || minimum > currentLevel || level < minimumLevel) {
+                    if (last > first) boundPageAndLod = drawVisible(pass, first, last, currentLevel, boundPageAndLod,
+                            reflection, submittedTrees);
+                    first = i;
+                    last = i + 1;
+                    minimumLevel = minimum;
+                    currentLevel = level;
+                } else {
+                    if (backward) first = i;
+                    else last = i + 1;
+                    minimumLevel = Math.max(minimumLevel, minimum);
+                    currentLevel = Math.min(currentLevel, level);
+                }
             }
         }
-        if (last > first) drawRange(pass, first, last, distant, boundPageAndLod);
+        if (last > first) drawVisible(pass, first, last, currentLevel, boundPageAndLod, reflection, submittedTrees);
     }
 
     private static boolean distant(BoundingBox bounds, Camera camera, boolean reflected, double range) {
@@ -448,12 +544,7 @@ public final class SceneryCells implements Disposable {
 
     private static double distanceSquared(BoundingBox bounds, Camera camera, boolean reflected) {
         var p = camera.position();
-        double y = reflected ? -p.y() : p.y();
-        var lo = bounds.min(); var hi = bounds.max();
-        double dx = Math.max(0, Math.max(lo.x() - p.x(), p.x() - hi.x()));
-        double dy = Math.max(0, Math.max(lo.y() - y, y - hi.y()));
-        double dz = Math.max(0, Math.max(lo.z() - p.z(), p.z() - hi.z()));
-        return dx * dx + dy * dy + dz * dz;
+        return bounds.distanceSquared(p.x(), reflected ? -p.y() : p.y(), p.z());
     }
 
     private boolean visible(Cell cell, boolean reflection, boolean shadow, float x, float z, float range) {
@@ -461,8 +552,7 @@ public final class SceneryCells implements Disposable {
         if (shadow) return bounds.min().x() < x + range && bounds.max().x() > x - range
                 && bounds.min().z() < z + range && bounds.max().z() > z - range;
         return (!reflection || bounds.max().y() >= -.015f)
-                && view.isVisible(reflection ? cell.reflected : bounds, null)
-                && (basin == null || !basin.hidden(bounds, reflection));
+                && view.isVisible(reflection ? cell.reflected : bounds, null);
     }
 
 }

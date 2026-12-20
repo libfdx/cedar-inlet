@@ -15,6 +15,27 @@ import org.junit.jupiter.api.Test;
 
 final class WaterContactsTest {
     @Test
+    void bowInEitherDirectionAndLingeringPaddleRingsKeepBoatShadingActive() {
+        WaterContacts water = new WaterContacts();
+        assertFalse(water.hasBoatRipples(0));
+        assertFalse(water.hasBoatRipples(.3f));
+        assertFalse(water.hasBoatRipples(-.3f));
+        assertTrue(water.hasBoatRipples(.31f));
+        assertTrue(water.hasBoatRipples(-.31f));
+
+        int last = water.ripples.length - 4;
+        water.ripples[last + 3] = .5f;
+        water.ripples[last + 2] = 1;
+        assertTrue(water.hasBoatRipples(0));
+        water.ripples[last + 2] = 64;
+        assertFalse(water.hasBoatRipples(0));
+        water.ripples[3] = 1;
+        assertTrue(water.hasBoatRipples(0));
+        water.reset();
+        assertFalse(water.hasBoatRipples(0));
+    }
+
+    @Test
     void fingersWrapAroundTheGripOnBothHands() throws java.io.IOException {
         SceneryMesh mesh = new SceneryMesh();
         try (var stream = getClass().getResourceAsStream("/canoe/paddler.glb")) {
@@ -341,6 +362,7 @@ final class WaterContactsTest {
             for (int k = 0; k < water.ripples.length; k += 4) {
                 if (water.ripples[k + 3] > 0 && water.ripples[k + 2] == 0) {
                     madeRing = true;
+                    assertTrue(water.hasBoatRipples(boat.speed));
                     assertEquals(blade.contactX, water.ripples[k], .0001);
                     assertEquals(blade.contactZ, water.ripples[k + 1], .0001);
                 }

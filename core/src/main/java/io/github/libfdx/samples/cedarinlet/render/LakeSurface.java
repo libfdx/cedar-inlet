@@ -15,6 +15,7 @@ import io.github.libfdx.math.BoundingBox;
 import io.github.libfdx.math.Vector3;
 import io.github.libfdx.samples.cedarinlet.boating.BeachSurf;
 import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;
+import io.github.libfdx.samples.cedarinlet.world.BasinVisibility;
 import io.github.libfdx.samples.cedarinlet.world.LakeFootprint;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import java.nio.ByteBuffer;
@@ -23,24 +24,63 @@ import java.util.Arrays;
 
 import static io.github.libfdx.samples.cedarinlet.world.SceneryMesh.*;
 
-/** One instanced draw of world-aligned patches. Only patches that can hold water are submitted. */
+/** Visible water patches in at most two instanced draws, displaced grid and flat interior. */
 public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
     private static final int GRID = 8;
     private static final float ALTITUDE_SCALE = .53f;
-    // At a 32 m pitch even the longest swell is filtered out by openWater.
-    private static final int FLAT_PATCH = 32 * GRID;
+    private static final int FLAT_PATCH = LakeWaves.FLAT_SPACING * GRID;
     private static final int START = -(1 << (LakeFootprint.ROOT - 1));
     static final WaterPatchGrid PATCHES = new WaterPatchGrid(GRID, LakeFootprint.ROOT, 4, 1, START, START);
     private static final int MAX_PATCHES = PATCHES.capacity(splitFactor(false));
-    private final ByteBuffer data = ByteBuffer.allocateDirect(MAX_PATCHES * 24).order(ByteOrder.nativeOrder());
+    private static final int STRIDE = 6 * Float.BYTES;
+
+    /** Separate instance streams work on providers where firstInstance must be zero. */
+    private static final class Batch {
+        final ByteBuffer data = ByteBuffer.allocateDirect(MAX_PATCHES * STRIDE).order(ByteOrder.nativeOrder());
+        final SceneryMesh.Indexed mesh;
+        final Buffer instances;
+        int count;
+
+        Batch(GraphicsDevice device, SceneryMesh builder, boolean flat) {
+            int start = builder.count();
+            Point up = p(0, 1, 0);
+            WaterPatchGrid.Vertex emit = (x, z, u, v) -> builder.vertex(p(x, 0, z), up, u, v, WATER, WHITE);
+            if (flat) PATCHES.flatTriangles(emit);
+            else PATCHES.triangles(emit);
+            mesh = builder.extract(device, start);
+            try {
+                String label = flat ? "Flat lake patches" : "Lake patches";
+                instances = device.createBuffer(BufferDescriptor.vertex(label, data.capacity()));
+            } catch (RuntimeException error) {
+                mesh.dispose();
+                throw error;
+            }
+        }
+
+        void upload(GraphicsDevice device) {
+            count = data.position() / STRIDE;
+            if (count != 0) device.writeBuffer(instances, data.flip());
+        }
+
+        void draw(RenderPass pass) {
+            if (count != 0) mesh.draw(pass, instances, count);
+        }
+
+        void dispose() {
+            instances.dispose();
+            mesh.dispose();
+        }
+
+    }
+
     private final FrustumCuller3D frustum = new FrustumCuller3D();
     private final BoundingBox bounds = BoundingBox.of(Vector3.of(0, 0, 0), Vector3.of(0, 0, 0));
     private final LakeFootprint footprint;
-    private final SceneryMesh.Indexed patch;
-    private final Buffer instances;
+    private final Batch waves, flat;
     private final Texture heights;
     private float eyeX, eyeZ, altitude, split;
-    private int count;
+    private int horizonRevision;
+    private BasinVisibility basin;
     private final float[] view = new float[16], preparedView = new float[16];
     private boolean prepared, nearBank;
     private float washRadiusSquared;
@@ -48,12 +88,9 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
     public LakeSurface(GraphicsDevice device, SceneryMesh builder, LakeFootprint footprint, ByteBuffer survey) {
         int size = LakeFootprint.SIZE;
         this.footprint = footprint;
-        int start = builder.count();
-        Point up = p(0, 1, 0);
-        PATCHES.triangles((x, z, u, v) -> builder.vertex(p(x, 0, z), up, u, v, WATER, WHITE));
-        patch = builder.extract(device, start);
+        waves = new Batch(device, builder, false);
         try {
-            instances = device.createBuffer(BufferDescriptor.vertex("Lake patches", data.capacity()));
+            flat = new Batch(device, builder, true);
             try {
                 heights = device.createTexture(TextureDescriptor.rgba8("Lake shoreline heights", size, size)
                         .filter(TextureFilter.LINEAR));
@@ -64,11 +101,11 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
                     throw error;
                 }
             } catch (RuntimeException error) {
-                instances.dispose();
+                flat.dispose();
                 throw error;
             }
         } catch (RuntimeException error) {
-            patch.dispose();
+            waves.dispose();
             throw error;
         }
     }
@@ -90,14 +127,21 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
 
     /** Select before requesting the reflection, fish and water passes. */
     public boolean prepare(GraphicsDevice device, Camera camera, boolean economical) {
-        // The wave clock only displaces vertices in the shader. The resident patch list
-        // depends on the frustum, eye and split threshold, including an empty selection.
+        return prepare(device, camera, economical, null);
+    }
+
+    /** The optional terrain horizon must describe this player eye, never the debug observer. */
+    public boolean prepare(GraphicsDevice device, Camera camera, boolean economical, BasinVisibility horizon) {
+        int revision = horizon == null ? 0 : horizon.revision();
         camera.combined().copyValues(view, 0);
         var eye = camera.position();
         float height = Math.abs(eye.y()) * ALTITUDE_SCALE;
-        if (prepared && split == splitFactor(economical) && eyeX == eye.x() && eyeZ == eye.z()
-                && altitude == height && Arrays.equals(view, preparedView)) return count != 0;
+        if (prepared && basin == horizon && horizonRevision == revision && split == splitFactor(economical)
+                && eyeX == eye.x() && eyeZ == eye.z() && altitude == height && Arrays.equals(view, preparedView))
+            return waves.count + flat.count != 0;
         prepared = false;
+        basin = horizon;
+        horizonRevision = revision;
         frustum.update(camera);
         eyeX = eye.x();
         eyeZ = eye.z();
@@ -106,16 +150,17 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
         // as the near plane contracts. A normal .18 m plane leaves it closed.
         float filmAltitude = Math.max(altitude, 32 * (camera.near() - .09f));
         split = splitFactor(economical);
-        count = 0;
         nearBank = false;
         float clearance = Math.max(0, Math.abs(eye.y()) - LakeWaves.SURFACE_BOUND);
         washRadiusSquared = (float) (BeachSurf.SHEET_RANGE * BeachSurf.SHEET_RANGE) - clearance * clearance;
-        data.clear();
+        waves.data.clear();
+        flat.data.clear();
         PATCHES.select(eyeX, eyeZ, altitude, filmAltitude, split, this);
-        if (count != 0) device.writeBuffer(instances, data.flip());
+        waves.upload(device);
+        flat.upload(device);
         System.arraycopy(view, 0, preparedView, 0, view.length);
         prepared = true;
-        return count != 0;
+        return waves.count + flat.count != 0;
     }
 
     @Override
@@ -127,15 +172,17 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
     public boolean visible(float x, float z, float size) {
         bounds.min().set(x, -LakeWaves.SURFACE_BOUND, z);
         bounds.max().set(x + size, LakeWaves.SURFACE_BOUND, z + size);
-        return frustum.isVisible(bounds, null);
+        return frustum.isVisible(bounds, null) && (basin == null || !basin.hidden(bounds, false));
     }
 
     @Override
     public void patch(float x, float z, float spacing, float height, float split, int coverage, float distanceSquared) {
         if (coverage == LakeFootprint.BANK && distanceSquared < washRadiusSquared) nearBank = true;
+        // Merging only increases spacing. Every vertex in this batch, including
+        // its boundary shared with a finer grid, takes waveSurface's planar path.
+        var data = spacing >= LakeWaves.FLAT_SPACING ? flat.data : waves.data;
         data.putFloat(x).putFloat(spacing).putFloat(z).putFloat(height);
         data.putFloat(split).putFloat(coverage == LakeFootprint.OPEN ? 0 : 1);
-        count++;
     }
 
     /** Whether a visible bank patch can blend with the live terrain in the last prepared view. */
@@ -148,20 +195,39 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
         return heights;
     }
 
+    /** Read only when entering the inspector. Spacing is the nominal grid pitch before vertex merging. */
+    public String patchSpacing() {
+        int count = waves.count + flat.count;
+        if (count == 0) return "No patches";
+        float min = Float.POSITIVE_INFINITY, max = 0;
+        for (int i = 0; i < count; i++) {
+            float pitch = i < waves.count ? waves.data.getFloat(STRIDE * i + 4)
+                    : flat.data.getFloat(STRIDE * (i - waves.count) + 4);
+            min = Math.min(min, pitch);
+            max = Math.max(max, pitch);
+        }
+        return pitch(min) + " to " + pitch(max);
+    }
+
+    private static String pitch(float value) {
+        return value < 1 ? Math.round(value * 1000) + " mm" : Math.round(value) + " m";
+    }
+
     public void draw(RenderPass pass) {
         pass.setTextureBinding(1, 20, heights);
-        patch.draw(pass, instances, count);
+        waves.draw(pass);
+        flat.draw(pass);
     }
 
     @Override
     public boolean isDisposed() {
-        return patch.isDisposed();
+        return waves.mesh.isDisposed();
     }
 
     @Override
     public void dispose() {
-        patch.dispose();
-        instances.dispose();
+        waves.dispose();
+        flat.dispose();
         heights.dispose();
     }
 

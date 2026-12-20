@@ -1,10 +1,13 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.graphics.Buffer;
+import io.github.libfdx.graphics.BufferDescriptor;
+import io.github.libfdx.graphics.RenderPass;
 import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.Texture;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
+import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;
 import io.github.libfdx.samples.cedarinlet.world.LakeFootprint;
 import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
@@ -18,33 +21,57 @@ class LakeSurfaceTest {
     @Test
     void lakeReusesResidentPatchesUntilViewOrSplitChanges() {
         var loader = getClass().getClassLoader();
-        int[] uploads = {0};
+        int[] uploads = {0, 0}, copies = {0, 0};
+        var streams = new Buffer[2];
         float[] smallestPitch = {0};
         var device = (GraphicsDevice) Proxy.newProxyInstance(loader, new Class<?>[]{GraphicsDevice.class},
                 (p, m, a) -> switch (m.getName()) {
-                    case "createBuffer" -> Proxy.newProxyInstance(loader, new Class<?>[]{Buffer.class}, (b, f, v) -> null);
+                    case "createBuffer" -> {
+                        var buffer = (Buffer) Proxy.newProxyInstance(loader, new Class<?>[]{Buffer.class}, (b, f, v) -> null);
+                        var desc = (BufferDescriptor) a[0];
+                        if (desc.dynamic()) streams[desc.label().equals("Flat lake patches") ? 1 : 0] = buffer;
+                        yield buffer;
+                    }
                     case "createTexture" -> Proxy.newProxyInstance(loader, new Class<?>[]{Texture.class}, (b, f, v) -> null);
                     case "writeBuffer" -> {
-                        uploads[0]++;
+                        if (a[0] != streams[0] && a[0] != streams[1]) yield null;
+                        int group = a[0] == streams[0] ? 0 : 1;
+                        uploads[group]++;
                         var instances = (ByteBuffer) a[1];
-                        smallestPitch[0] = Float.POSITIVE_INFINITY;
+                        copies[group] = instances.remaining() / 24;
+                        assertTrue(copies[group] > 0);
+                        if (group == 0) smallestPitch[0] = Float.POSITIVE_INFINITY;
                         for (int i = instances.position(); i < instances.limit(); i += 24) {
-                            smallestPitch[0] = Math.min(smallestPitch[0], instances.getFloat(i + 4));
+                            float pitch = instances.getFloat(i + 4);
+                            assertEquals(group == 1, pitch >= LakeWaves.FLAT_SPACING);
+                            if (group == 0) smallestPitch[0] = Math.min(smallestPitch[0], pitch);
                         }
                         yield null;
                     }
                     case "writeTexture" -> null;
                     default -> throw new AssertionError(m.getName());
                 });
+        int[] draws = {0, 0};
+        var pass = (RenderPass) Proxy.newProxyInstance(loader, new Class<?>[]{RenderPass.class}, (p, m, a) -> {
+            if (m.getName().equals("drawIndexed")) {
+                int group = (int) a[0] == LakeSurface.PATCHES.vertexCount() ? 0 : 1;
+                if (group == 1) assertEquals(LakeSurface.PATCHES.flatVertexCount(), a[0]);
+                assertEquals(copies[group], a[1]);
+                assertEquals(0, a[4]);
+                draws[group]++;
+            }
+            return null;
+        });
         var survey = ByteBuffer.allocate(4 * LakeFootprint.SIZE * LakeFootprint.SIZE);
         var lake = new LakeSurface(device, new SceneryMesh(), new LakeFootprint(new LakeTerrain(), survey), survey);
         var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(800, 600)
                 .nearFar(.1f, 1000).fieldOfView(65).position(5, 10, 16).lookAt(44, 0, -12).update();
         try {
-            uploads[0] = 0;
             assertTrue(lake.prepare(device, camera, false));
             assertTrue(lake.prepare(device, camera, false));
-            assertEquals(1, uploads[0]);
+            assertArrayEquals(new int[]{1, 1}, uploads);
+            lake.draw(pass);
+            assertArrayEquals(new int[]{1, 1}, draws);
             assertTrue(lake.prepare(device, camera, true));
             assertTrue(lake.prepare(device, camera.fieldOfView(45).update(), true));
             assertTrue(lake.prepare(device, camera.position(6, 10, 16).update(), true));
@@ -63,6 +90,13 @@ class LakeSurfaceTest {
             assertTrue(lake.prepare(device, camera.nearFar(.18f, 22000).update(), false));
             assertEquals(.125f, smallestPitch[0]);
             assertEquals(8, uploads[0]);
+            int previous = uploads[1];
+            camera.position(600, 1520, 3210).lookAt(0, 0, 0).update();
+            assertTrue(lake.prepare(device, camera, false));
+            assertTrue(lake.prepare(device, camera, false));
+            assertArrayEquals(new int[]{8, previous + 1}, uploads);
+            lake.draw(pass);
+            assertArrayEquals(new int[]{1, 2}, draws);
         } finally {
             lake.dispose();
         }
@@ -72,7 +106,7 @@ class LakeSurfaceTest {
     void bedClippingProtectsWaveTroughsUntilTheLastFinePatchIsGone() {
         for (boolean economical : new boolean[]{false, true}) {
             double split = economical ? 2.08 : 2.75;
-            double parent = 8 * 32;
+            double parent = 8 * LakeWaves.FLAT_SPACING;
             double range = split * parent;
             for (int y = 0; y < 1500; y += 5) {
                 double altitude = y * .53;
