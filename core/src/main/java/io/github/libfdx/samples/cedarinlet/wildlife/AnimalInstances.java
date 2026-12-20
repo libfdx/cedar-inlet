@@ -5,6 +5,7 @@ import io.github.libfdx.graphics.Buffer;
 import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.RenderPass;
+import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -14,7 +15,7 @@ final class AnimalInstances implements Disposable {
     final SceneryMesh.DistanceModel model;
     private final Buffer[] transforms = new Buffer[2];
     private final ByteBuffer[] records = new ByteBuffer[2];
-    private final int[] counts = new int[2];
+    private final int[] counts = new int[2], visible = new int[2];
 
     AnimalInstances(GraphicsDevice device, SceneryMesh.DistanceModel model, String label, int capacity) {
         this.model = model;
@@ -29,18 +30,20 @@ final class AnimalInstances implements Disposable {
                 .putFloat((float) scale).putFloat((float) c).putFloat((float) s);
     }
 
-    void upload(GraphicsDevice device) {
+    void upload(GraphicsDevice device, ActorVisibility actors) {
         for (int i = 0; i < 2; i++) {
             ByteBuffer data = records[i];
             data.flip();
             counts[i] = data.remaining() / 24;
+            // Include the largest bear, its animated gait and the offset from its feet.
+            visible[i] = actors.visiblePrefix(data, 4);
             if (counts[i] > 0) device.writeBuffer(transforms[i], data);
             data.clear();
         }
     }
 
-    void draw(RenderPass pass) {
-        for (int i = 0; i < 2; i++) model.draw(pass, transforms[i], counts[i], i == 1);
+    void draw(RenderPass pass, boolean player) {
+        for (int i = 0; i < 2; i++) model.draw(pass, transforms[i], player ? visible[i] : counts[i], i == 1);
     }
 
     @Override

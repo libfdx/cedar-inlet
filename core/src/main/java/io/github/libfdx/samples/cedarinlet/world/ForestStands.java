@@ -655,6 +655,7 @@ public final class ForestStands implements Disposable {
 
         float orderX = Float.NaN, orderZ;
         boolean deferred, submerged;
+        double reuseTravel;
         int floorRevision, floorFrames, horizonRevision;
         int mappedSedges, mappedFerns, mappedMeadow;
         float canopyX, canopyZ, liveCanopyRadius;
@@ -670,6 +671,7 @@ public final class ForestStands implements Disposable {
         final InstanceBatch[] grass = new InstanceBatch[2 * GrassBlades.LEVELS];
         final InstanceBatch[] rocks = new InstanceBatch[2 * 3 * BasinTalus.SHAPES];
         float grassX = Float.NaN, grassY, grassZ, grassFx, grassFy, grassFz, grassFocal, grassAspect;
+        double grassRx, grassRy, grassRz;
 
         Batches() {
             for (int i = 0; i < grass.length; i++) grass[i] = new InstanceBatch(FIELD_GRASS + i % GrassBlades.LEVELS);
@@ -697,6 +699,18 @@ public final class ForestStands implements Disposable {
             uz = rx * fy - ry * fx;
         }
 
+        // Near a vertical view a quarter-turn barely changes the forward vector
+        // but swaps the long and short sides of the frustum. Camera.up can be
+        // world up, so compare the normalized screen axis used for placement.
+        double rightAlignment(Camera camera) {
+            var dir = camera.direction();
+            var up = camera.up();
+            double x = dir.y() * up.z() - dir.z() * up.y();
+            double y = dir.z() * up.x() - dir.x() * up.z();
+            double z = dir.x() * up.y() - dir.y() * up.x();
+            return (rx * x + ry * y + rz * z) / Math.sqrt(x * x + y * y + z * z);
+        }
+
         boolean outside(double x, double y, double z, double radius) {
             double depth = x * fx + y * fy + z * fz;
             return depth < -radius || Math.abs(x * rx + y * ry + z * rz) > depth * tanX + radius * padX
@@ -708,16 +722,64 @@ public final class ForestStands implements Disposable {
         boolean outsideFir(double x, double y, double z, double scale, SceneryMesh.FirBounds bounds,
                            float[] records, int offset, int form, boolean reflected) {
             double depth = x * fx + y * fy + z * fz;
-            if (depth < 0 && behindEye(depth, fx, reflected ? -fy : fy, fz, scale, bounds,
-                    records[offset + 4] - 4. * form, records[offset + 5],
-                    FirCrown.stand(records[offset], records[offset + 2]))) return true;
             double side = x * rx + y * ry + z * rz;
             double rise = x * ux + y * uy + z * uz;
+            if (depth < 11 * scale + 2.6) {
+                double c = records[offset + 4] - 4. * form, s = records[offset + 5];
+                double stand = FirCrown.stand(records[offset], records[offset + 2]);
+                double sign = reflected ? -1 : 1;
+                // A trunk can stand in front of the eye while every branch is
+                // above a downward view. Test the closest vertical and horizontal
+                // planes against the wind-expanded crown, including the trunk.
+                double clearance = depth < 0 ? firClearance(depth, fx, sign * fy, fz, scale, bounds, c, s, stand) : 0;
+                if (Math.abs(side) > depth * tanX) {
+                    double edge = side > 0 ? -1 : 1;
+                    clearance = Math.max(clearance, firClearance((depth * tanX - Math.abs(side)) / padX,
+                            (fx * tanX + edge * rx) / padX, sign * (fy * tanX + edge * ry) / padX,
+                            (fz * tanX + edge * rz) / padX, scale, bounds, c, s, stand));
+                }
+                if (Math.abs(rise) > depth * tanY) {
+                    double edge = rise > 0 ? -1 : 1;
+                    clearance = Math.max(clearance, firClearance((depth * tanY - Math.abs(rise)) / padY,
+                            (fx * tanY + edge * ux) / padY, sign * (fy * tanY + edge * uy) / padY,
+                            (fz * tanY + edge * uz) / padY, scale, bounds, c, s, stand));
+                }
+                if (clearance > .5) {
+                    reuseTravel = Math.min(reuseTravel, clearance);
+                    return true;
+                }
+            }
             double horizontal = (Math.abs(side) - depth * tanX) / padX;
             double vertical = (Math.abs(rise) - depth * tanY) / padY;
             if (horizontal <= 0 && vertical <= 0) return false;
             return (horizontal > 0 && beyondFir(horizontal, ((side >= 0 ? ry : -ry) - fy * tanX) / padX, scale, bounds))
                     || (vertical > 0 && beyondFir(vertical, ((rise >= 0 ? uy : -uy) - fy * tanY) / padY, scale, bounds));
+        }
+
+        // An immutable block can only drop its tail. If it straddles the eye or the
+        // cache boundary, gather its visible stands in the existing dynamic stream.
+        // Use the stored batch lens for both decisions, even while the camera moves.
+        boolean splitCards(Cell block, boolean reflected) {
+            if (liveCanopyRadius > 0 && !Backdrop.distant(block.bounds, canopyX, canopyZ, liveCanopyRadius)) return true;
+            var lo = block.bounds.min();
+            var hi = block.bounds.max();
+            double y = reflected ? -fy : fy;
+            return fx * ((fx < 0 ? hi.x() : lo.x()) - ex)
+                    + y * ((y < 0 ? hi.y() : lo.y()) - (reflected ? -ey : ey))
+                    + fz * ((fz < 0 ? hi.z() : lo.z()) - ez) < 0;
+        }
+
+        void collectCards(Cell stand, boolean reflected, float treeFocal) {
+            var poses = stand.transforms;
+            for (int i = 0; i < poses.length; i += 6) {
+                double scale = poses[i + 3];
+                double x = poses[i] - ex, z = poses[i + 2] - ez;
+                double center = poses[i + 1] + 8 * scale;
+                double y = (reflected ? -center : center) - ey;
+                if (!outside(x, y, z, 11 * scale + 2.6)
+                        && FirCrown.needsCard(16 * scale * treeFocal, Math.sqrt(x * x + y * y + z * z)))
+                    outerCards.add(poses, i, 6);
+            }
         }
 
         void collectTalus(boolean reflected) {
@@ -745,6 +807,11 @@ public final class ForestStands implements Disposable {
                         double squared = dx*dx + dy*dy + dz*dz, projected = focal * poses[i+3];
                         double area = projected * projected;
                         if (area < minimum * minimum * squared) continue;
+                        // One 192 m talus block can surround the eye. Keep the full
+                        // rock plus both travel allowances while reusing this list.
+                        double height = reflected ? -poses[i + 1] - ey : dy;
+                        double depth = dx * fx + height * fy + dz * fz;
+                        if (depth < -(BasinTalus.RADIUS * poses[i + 3] + 8 + 2.5)) continue;
                         int band = group + shape;
                         if (area < 49 * squared) {
                             rocks[band + 2 * BasinTalus.SHAPES].add(poses, i, 6);
@@ -762,7 +829,8 @@ public final class ForestStands implements Disposable {
         void collectGround(boolean reflected, boolean recapture) {
             if (!recapture && Math.abs(ex - grassX) + Math.abs(ey - grassY) + Math.abs(ez - grassZ) < 8
                     && fx * grassFx + fy * grassFy + fz * grassFz > .999 && Math.abs(focal - grassFocal) < .01 * focal
-                    && aspect == grassAspect) return;
+                    && rx * grassRx + ry * grassRy + rz * grassRz > .999 && aspect == grassAspect) return;
+            grassRx = rx; grassRy = ry; grassRz = rz;
             grassX = ex; grassY = ey; grassZ = ez;
             grassFx = fx; grassFy = fy; grassFz = fz; grassFocal = focal; grassAspect = aspect;
             collectTalus(reflected);
@@ -1158,25 +1226,27 @@ public final class ForestStands implements Disposable {
         var dir = camera.direction();
         float aspect = camera.viewportWidth() / camera.viewportHeight();
         float travel = Math.abs(at.x() - view.ex) + Math.abs(at.y() - view.ey) + Math.abs(at.z() - view.ez);
-        float facing = dir.x() * view.fx + dir.y() * view.fy + dir.z() * view.fz;
+        double facing = Math.min(dir.x() * view.fx + dir.y() * view.fy + dir.z() * view.fz, view.rightAlignment(camera));
         float zoom = branchScale == view.branchScale ? Math.abs(focal - view.focal) / focal : 1;
         float treeFocal = focal * branchScale;
         boolean newFloor = view.floorRevision != floorRevision && (++view.floorFrames >= 6 || floor.settled());
         boolean sameHorizon = view.horizonRevision == basin.revision();
-        if (sameHorizon && !moveCanopy && travel < 2f && facing > .9986f && zoom < .008f && view.aspect == aspect) {
+        if (sameHorizon && !moveCanopy && travel < 2f && travel < view.reuseTravel
+                && facing > .9986f && zoom < .008f && view.aspect == aspect) {
             if (newFloor) refreshFloor(view, reflected);
             view.deferred = false;
             return false;
         }
         // Batches cover nine extra degrees. On a small move the previous reflected batch
         // still covers the frustum for one frame; only its instance list is reused.
-        if (sameHorizon && !moveCanopy && reflected && mainViewRebuilt && !view.deferred && travel < 2.5f && facing > .9982f
-                && zoom < .012f && view.aspect == aspect) {
+        if (sameHorizon && !moveCanopy && reflected && mainViewRebuilt && !view.deferred
+                && travel < view.reuseTravel && facing > .9982f && zoom < .012f && view.aspect == aspect) {
             if (newFloor) refreshFloor(view, true);
             view.deferred = true;
             return false;
         }
         view.deferred = false;
+        view.reuseTravel = 2.5;
         view.horizonRevision = basin.revision();
         view.ex = at.x();
         view.ey = at.y();
@@ -1267,17 +1337,15 @@ public final class ForestStands implements Disposable {
             }
             if (cell.firstProp >= 0) view.appendProps(cell, type);
         }
-        if (trees && view.liveCanopyRadius > 0) {
-            // In a block that straddles the capture boundary, gather the distant
-            // stands once. Entirely distant blocks keep their immutable GPU buffer.
+        if (trees && !submerged) {
             for (Cell block : view.orderedCanopy) {
-                if (Backdrop.distant(block.bounds, view.canopyX, view.canopyZ, view.liveCanopyRadius)
-                        || !frustum.isVisible(block.bounds, null) || hidden(block, reflected)) continue;
+                if (!view.splitCards(block, reflected) || !frustum.isVisible(block.bounds, null)
+                        || hidden(block, reflected)) continue;
                 for (Cell stand : block.stands) {
-                    if (Backdrop.distant(stand.bounds, view.canopyX, view.canopyZ, view.liveCanopyRadius)
-                            && frustum.isVisible(stand.bounds, null) && !hidden(stand, reflected)) {
-                        view.outerCards.add(stand.transforms, 0, stand.transforms.length);
-                    }
+                    if (view.liveCanopyRadius > 0
+                            && !Backdrop.distant(stand.bounds, view.canopyX, view.canopyZ, view.liveCanopyRadius)) continue;
+                    if (frustum.isVisible(stand.bounds, null) && !hidden(stand, reflected))
+                        view.collectCards(stand, reflected, treeFocal);
                 }
             }
         }
@@ -1499,11 +1567,18 @@ public final class ForestStands implements Disposable {
     // including the same lean and width transform as the shader. Test only meshes.
     static boolean behindEye(double depth, double fx, double fy, double fz, double scale, SceneryMesh.FirBounds bounds,
                              double c, double s, double stand) {
+        return firClearance(depth, fx, fy, fz, scale, bounds, c, s, stand) > 2.5;
+    }
+
+    static double firClearance(double depth, double fx, double fy, double fz, double scale,
+                               SceneryMesh.FirBounds bounds, double c, double s, double stand) {
         double lean = fx * FirCrown.leanX(stand, c) + fz * FirCrown.leanZ(stand, s);
-        double reach = bounds.footprint().extent(fx * c + fz * s, fz * c - fx * s) * FirCrown.spread(stand, c);
-        reach += lean * bounds.center() + Math.abs(fy + lean) * bounds.halfHeight();
-        // Up to 2.5 m of batch reuse, 5.1 cm of unscaled flutter, plus rounding.
-        return depth + scale * reach < -2.6;
+        double width = FirCrown.spread(stand, c);
+        double reach = bounds.footprint().extent((fx * c + fz * s) * width, fy + lean, (fz * c - fx * s) * width)
+                - fy * bounds.center();
+        // Remaining travel before a vertex could reach the plane. Leave room for
+        // 5.1 cm of unscaled flutter and rounding in the shader.
+        return -depth - scale * reach - .1;
     }
 
     public float liveCanopyRadius(boolean reflected) {
@@ -1580,15 +1655,13 @@ public final class ForestStands implements Disposable {
     public void drawCards(RenderPass pass, Camera camera, boolean reflected, int layer, FirDraws draws) {
         updateFrustum(camera, reflected);
         var v = views[reflected ? 1 : 0];
-        if (layer < 0) {
+        if (layer <= 0) {
             v.liveCards.draw(pass);
             if (draws != null) draws.cardBatch(v.liveCards.count);
-            return;
+            if (layer < 0) return;
         }
-        if (layer > 0) {
-            v.outerCards.draw(pass);
-            if (draws != null) draws.cardBatch(v.outerCards.count);
-        }
+        v.outerCards.draw(pass);
+        if (draws != null) draws.cardBatch(v.outerCards.count);
         var crown = prototypes[FAR_FIR];
         pass.setVertexBuffer(crown.vertices());
         pass.setIndexBuffer(crown.indices());
@@ -1599,8 +1672,7 @@ public final class ForestStands implements Disposable {
         float treeFocal = v.focal * Math.min(1, v.branchScale) * 1.013f;
         for (Cell block : v.orderedCanopy) {
             if (!visibleCardSize(block.bounds, eye.x(), eyeY, eye.z(), block.maxTreeHeight, treeFocal)) continue;
-            if (layer > 0 && v.liveCanopyRadius > 0
-                    && !Backdrop.distant(block.bounds, v.canopyX, v.canopyZ, v.liveCanopyRadius)) continue;
+            if (v.splitCards(block, reflected)) continue;
             if (!frustum.isVisible(block.bounds, null) || hidden(block, reflected)) continue;
             // The immutable stream is ordered from the inlet outwards. Trim the
             // tail at stand boundaries without uploading poses or splitting draws.

@@ -8,6 +8,7 @@ import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.RenderPass;
 import io.github.libfdx.graphics.camera.Camera;
+import io.github.libfdx.graphics.camera.CameraProjection;
 import io.github.libfdx.graphics.g3d.FrustumCuller3D;
 import io.github.libfdx.graphics.g3d.lod.InstanceLodView;
 import io.github.libfdx.math.BoundingBox;
@@ -36,7 +37,15 @@ public final class SceneryCells implements Disposable {
     private SceneryMesh.Indexed[] pages;
     private Buffer[] direct;
     private int lastElements;
+    private int[] sections;
+    private int sectionLevels;
+    private ArrayList<Section> parts;
+    private final BoundingBox sectionBounds = BoundingBox.of(Vector3.of(0, 0, 0), Vector3.of(0, 0, 0));
+    private Camera clipCamera;
+    private double cornerSine;
+    private boolean clipReflection;
     private BitSet[] treesByCell;
+    private int[] packedTreeIds;
     private SceneryMesh.Packed[] pending;
     private int uploaded;
     private SceneryLod[] reduced;
@@ -51,6 +60,10 @@ public final class SceneryCells implements Disposable {
     private boolean testTerrain;
     private final BasinVisibility.VisibilityCache horizon = new BasinVisibility.VisibilityCache();
     private boolean disposed;
+    // Store one compact bound per section, including on the browser. Derive the
+    // reflected box in scratch storage only while testing a section.
+    private record Section(int start, int end, int tree, float x0, float y0, float z0, float x1, float y1, float z1) {}
+
     private record Cell(int start, int end, BoundingBox bounds, BoundingBox reflected) {
         Cell(int start, int end, BoundingBox bounds) {
             this(start, end, bounds, BoundingBox.of(
@@ -129,6 +142,11 @@ public final class SceneryCells implements Disposable {
         // Keep adjacent source triangles adjacent in each cell so the GPU can reuse vertices.
         int[] source = new int[keys.length];
         for (int i = 0; i < keys.length; i++) source[dest[keys[i]]++] = i;
+        if (treeIds != null) {
+            // Reuse the sort keys until the final ordered ranges take ownership of the IDs.
+            packedTreeIds = keys;
+            for (int i = 0; i < source.length; i++) keys[i] = treeIds[begin / 3 + source[i]];
+        }
         float[] temp = new float[STRIDE];
         int moved = 0;
         // Follow inverse cycles. Move each triangle once, including a cycle that covers most
@@ -153,32 +171,64 @@ public final class SceneryCells implements Disposable {
             int cellBegin = cell == 0 ? 0 : stops[cell - 1];
             if (cellBegin == stops[cell]) continue;
             int first = begin + 3 * cellBegin, last = begin + 3 * stops[cell];
-            float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0, x1 = -x0, y1 = -x0, z1 = -x0;
-            float padding = .12f;
-            for (int i = first * SceneryMesh.FLOATS;
-                    i < last * SceneryMesh.FLOATS;
-                    i += SceneryMesh.FLOATS) {
-                // rigTree stores the maximum horizontal wind displacement in the U band.
-                if (trees) padding = Math.max(padding, (float) Math.floor((data[i + 6] + 2) / 16) / 128f);
-                x0 = Math.min(x0, data[i]);
-                x1 = Math.max(x1, data[i]);
-                y0 = Math.min(y0, data[i + 1]);
-                y1 = Math.max(y1, data[i + 1]);
-                z0 = Math.min(z0, data[i + 2]);
-                z1 = Math.max(z1, data[i + 2]);
-            }
             if (treeIds != null) treesByCell[cells.size()] = treesByCell[cell];
-            cells.add(
-                    new Cell(
-                            first,
-                            last,
-                            BoundingBox.of(
-                                    Vector3.of(x0 - padding, y0 - .12f, z0 - padding),
-                                    Vector3.of(x1 + padding, y1 + .12f, z1 + padding))));
+            addCell(data, first, last, trees);
         }
+        buildStrips();
+    }
+
+    // Glazing can have more than one translucent layer along a ray. Preserve the
+    // authored blend order when culling groups of panes in the shared vertex stream.
+    SceneryCells(float[] data, int begin, int end) {
+        // One quad or two adjacent fanlight triangles. Neighbouring visible panes
+        // merge into a single draw without connecting unrelated window openings.
+        for (int i = begin; i < end; i += 6) addCell(data, i, Math.min(i + 6, end), false);
+        buildStrips();
+    }
+
+    // Match decodeSurface in shore.wgsl for both parent and child bounds. The
+    // GLB contains a closed door. A quarter turn moves a point by at most sqrt(2)
+    // times its distance to the hinge. Snow also pushes out the concrete apron.
+    private static float horizontalMargin(int material, float x, float z) {
+        if (material >= 90 && material <= 92) {
+            var hinge = ShoreWalk.HINGE;
+            return (float) (Math.sqrt(2) * Math.hypot(x - hinge.x(), z - hinge.z()));
+        }
+        return material == 53 ? .41f : 0;
+    }
+
+    private static float windMargin(float u) {
+        return (float) Math.floor((u + 2) / 16) / 128f;
+    }
+
+    private void addCell(float[] data, int first, int last, boolean trees) {
+        float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0, x1 = -x0, y1 = -x0, z1 = -x0;
+        float padding = .12f;
+        for (int i = first * SceneryMesh.FLOATS;
+                i < last * SceneryMesh.FLOATS;
+                i += SceneryMesh.FLOATS) {
+            // rigTree stores the maximum horizontal wind displacement in the U band.
+            if (trees) padding = Math.max(padding, windMargin(data[i + 6]));
+            float margin = horizontalMargin((int) data[i + 8], data[i], data[i + 2]);
+            x0 = Math.min(x0, data[i] - margin);
+            x1 = Math.max(x1, data[i] + margin);
+            y0 = Math.min(y0, data[i + 1]);
+            y1 = Math.max(y1, data[i + 1]);
+            z0 = Math.min(z0, data[i + 2] - margin);
+            z1 = Math.max(z1, data[i + 2] + margin);
+        }
+        cells.add(
+                new Cell(
+                        first,
+                        last,
+                        BoundingBox.of(
+                                Vector3.of(x0 - padding, y0 - .12f, z0 - padding),
+                                Vector3.of(x1 + padding, y1 + .12f, z1 + padding))));
+    }
+
+    private void buildStrips() {
         horizon.reserve(cells.size());
-        // Cells are in grid order. Reject a strip with one bounds test before
-        // visiting its individual cells, preserving contiguous index ranges.
+        // Reject a strip before visiting its cells, preserving contiguous index ranges.
         for (int first = 0; first < cells.size(); first += 16) {
             int last = Math.min(cells.size(), first + 16);
             float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0, x1 = -x0, y1 = -x0, z1 = -x0;
@@ -257,6 +307,151 @@ public final class SceneryCells implements Disposable {
             pending[i] = mesh.pack(begin + i * PAGE_VERTICES, lod, 0);
             if (reduced != null) reduced[i] = lod;
         }
+    }
+
+    // Preserve the parent cell's LOD, seams and visibility history. Each reduced
+    // page has its own index order and offsets, so partition it independently.
+    void subdivide(int divisions, OpeningBudget budget) {
+        subdivide(divisions, 1, false, budget);
+    }
+
+    void subdivide(int divisions, int heightBands, boolean allLevels, OpeningBudget budget) {
+        sectionLevels = allLevels && reduced != null ? (coarseErrors != null ? LEVELS : 2) : 1;
+        sections = new int[sectionLevels * cells.size() + 1];
+        parts = new ArrayList<>();
+        int[] bins = new int[4 * divisions * divisions * heightBands];
+        int[] keys = new int[PAGE_VERTICES / 3];
+        short[] sorted = new short[PAGE_VERTICES];
+        for (int i = 0; i < cells.size(); i++) {
+            Cell cell = cells.get(i);
+            for (int level = 0; level < sectionLevels; level++) {
+                for (int first = cell.start; first < cell.end;) {
+                    budget.checkpoint();
+                    int page = (first - origin) / PAGE_VERTICES;
+                    int base = origin + page * PAGE_VERTICES;
+                    int end = Math.min(cell.end, base + PAGE_VERTICES);
+                    var source = pending[page];
+                    var lod = level == 0 ? null : level == 1 ? reduced[page] : reduced[page].coarse;
+                    int start = lod == null ? first - base : lod.offset(i);
+                    int stop = lod == null ? end - base : lod.offset(i + 1);
+                    if (stop > start) {
+                        var indices = level == 0 ? source.triangles() : level == 1 ? source.distant() : source.coarse();
+                        int triangles = (stop - start) / 3;
+                        // Sparse alpine tiles have only a few triangles per square.
+                        // Avoid creating a separate range for each face at each LOD.
+                        int grid = Math.min(divisions, triangles < 128 ? 4 : triangles < 512 ? 8 : 16);
+                        int bands = allLevels && triangles < 128 ? 1 : heightBands;
+                        subdividePage(cell, source.vertices(), indices, base, start, stop - start,
+                                grid, bands, bins, keys, sorted);
+                    }
+                    first = end;
+                }
+                sections[i * sectionLevels + level + 1] = parts.size();
+            }
+        }
+    }
+
+    private void subdividePage(Cell cell, ByteBuffer vertices, ByteBuffer indices, int base, int at, int length,
+            int divisions, int heightBands, int[] bins, int[] keys, short[] sorted) {
+        var lo = cell.bounds.min();
+        var hi = cell.bounds.max();
+        float sx = divisions / (hi.x() - lo.x()), sz = divisions / (hi.z() - lo.z());
+        // Don't group the floor, furniture and roof into a single vertical column.
+        int bands = Math.clamp((int) ((hi.y() - lo.y()) * 2), 1, heightBands);
+        float sy = bands / (hi.y() - lo.y());
+        int size = 4 * divisions * divisions * bands;
+        java.util.Arrays.fill(bins, 0, size, 0);
+        for (int i = 0; i < length; i += 3) {
+            float x = 0, y = 0, z = 0;
+            float x0 = Float.POSITIVE_INFINITY, z0 = x0, x1 = -x0, z1 = -x0;
+            for (int j = 0; j < 3; j++) {
+                int v = Short.toUnsignedInt(indices.getShort(2 * (at + i + j))) * SceneryMesh.VERTEX_BYTES;
+                float px = vertices.getFloat(v), pz = vertices.getFloat(v + 8);
+                x += px;
+                y += vertices.getFloat(v + 4);
+                z += pz;
+                x0 = Math.min(x0, px);
+                z0 = Math.min(z0, pz);
+                x1 = Math.max(x1, px);
+                z1 = Math.max(z1, pz);
+            }
+            int key = Math.clamp((int) ((x / 3 - lo.x()) * sx), 0, divisions - 1)
+                    + divisions * Math.clamp((int) ((z / 3 - lo.z()) * sz), 0, divisions - 1);
+            // Keep long beams separate from crossed beams and nearby details.
+            if (sectionLevels == 1) {
+                if ((x1 - x0) * sx > 1) key += divisions * divisions;
+                if ((z1 - z0) * sz > 1) key += 2 * divisions * divisions;
+            }
+            key += 4 * divisions * divisions * Math.clamp((int) ((y / 3 - lo.y()) * sy), 0, bands - 1);
+            keys[i / 3] = key;
+            bins[key] += 3;
+        }
+        for (int i = 0, sum = 0; i < size; i++) {
+            int count = bins[i];
+            bins[i] = sum;
+            sum += count;
+        }
+        for (int i = 0; i < length; i += 3) {
+            int key = keys[i / 3];
+            for (int j = 0; j < 3; j++) sorted[bins[key]++] = indices.getShort(2 * (at + i + j));
+        }
+        // The centroid only orders triangles. Bound all three vertices, including
+        // long roof beams and slopes that extend outside their assigned square.
+        int start = 0;
+        for (int bin = 0; bin < size; bin++) {
+            int stop = bins[bin];
+            if (stop == start) continue;
+            for (int i = start; i < stop; i++) indices.putShort(2 * (at + i), sorted[i]);
+            addSection(vertices, indices, base, at + start, at + stop, -1);
+            start = stop;
+        }
+    }
+
+    // The alpha edge pass shares these indices. Split the author's order in place
+    // without sorting overlapping sprays or combining different trees.
+    void subdivideFoliage(OpeningBudget budget) {
+        sectionLevels = 1;
+        sections = new int[cells.size() + 1];
+        parts = new ArrayList<>();
+        for (int i = 0; i < cells.size(); i++) {
+            budget.checkpoint();
+            Cell cell = cells.get(i);
+            for (int start = cell.start; start < cell.end;) {
+                int page = (start - origin) / PAGE_VERTICES;
+                int base = origin + page * PAGE_VERTICES;
+                int limit = Math.min(Math.min(start + 3 * 64, cell.end), base + PAGE_VERTICES);
+                int end = limit, tree = -1;
+                if (packedTreeIds != null) {
+                    tree = packedTreeIds[(start - origin) / 3];
+                    end = start + 3;
+                    while (end < limit && packedTreeIds[(end - origin) / 3] == tree) end += 3;
+                }
+                var data = pending[page];
+                addSection(data.vertices(), data.triangles(), base, start - base, end - base, tree);
+                start = end;
+            }
+            sections[i + 1] = parts.size();
+        }
+        packedTreeIds = null;
+    }
+
+    private void addSection(ByteBuffer vertices, ByteBuffer indices, int base, int start, int stop, int tree) {
+        float padding = .12f;
+        float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0, x1 = -x0, y1 = -x0, z1 = -x0;
+        for (int i = start; i < stop; i++) {
+            int v = Short.toUnsignedInt(indices.getShort(2 * i)) * SceneryMesh.VERTEX_BYTES;
+            if (tree >= 0) padding = Math.max(padding, windMargin(vertices.getFloat(v + 16)));
+            float x = vertices.getFloat(v), y = vertices.getFloat(v + 4), z = vertices.getFloat(v + 8);
+            float margin = horizontalMargin(Byte.toUnsignedInt(vertices.get(v + SceneryMesh.VERTEX_BYTES - 1)), x, z);
+            x0 = Math.min(x0, x - margin);
+            x1 = Math.max(x1, x + margin);
+            y0 = Math.min(y0, y);
+            y1 = Math.max(y1, y);
+            z0 = Math.min(z0, z - margin);
+            z1 = Math.max(z1, z + margin);
+        }
+        parts.add(new Section(base + start, base + stop, tree, x0 - padding, y0 - .12f, z0 - padding,
+                x1 + padding, y1 + .12f, z1 + padding));
     }
 
     /** Upload one 16-bit page on the rendering thread. Publish only after the final page. */
@@ -342,57 +537,110 @@ public final class SceneryCells implements Disposable {
     private int drawVisible(RenderPass pass, int first, int last, int level, int binding,
                             boolean reflection, BitSet submittedTrees) {
         boolean countTrees = submittedTrees != null && treesByCell != null;
-        if (!testTerrain && !countTrees) return drawRange(pass, first, last, level, binding);
+        if (!testTerrain && !countTrees) return drawRange(pass, first, last, level, binding, null);
         int begin = first;
         for (int i = first; i < last; i++) {
             if (testTerrain && horizon.hidden(basin, cells.get(i).bounds, i, reflection)) {
-                if (begin < i) binding = drawRange(pass, begin, i, level, binding);
+                if (begin < i) binding = drawRange(pass, begin, i, level, binding, submittedTrees);
                 begin = i + 1;
-            } else if (countTrees) submittedTrees.or(treesByCell[i]);
+            } else if (countTrees) {
+                Cell cell = cells.get(i);
+                if (level != 0 || clipCamera == null || !crossesEye(reflection ? cell.reflected : cell.bounds))
+                    submittedTrees.or(treesByCell[i]);
+            }
         }
-        if (begin < last) binding = drawRange(pass, begin, last, level, binding);
+        if (begin < last) binding = drawRange(pass, begin, last, level, binding, submittedTrees);
         return binding;
     }
 
-    private int drawRange(RenderPass pass, int first, int last, int level, int boundPageAndLod) {
+    private int drawRange(RenderPass pass, int first, int last, int level, int binding, BitSet submittedTrees) {
         int begin = cells.get(first).start;
         int end = cells.get(last - 1).end;
         if (pages == null) {
             pass.draw(end - begin, 1, begin, 0);
-            return boundPageAndLod;
+            lastElements += end - begin;
+            return binding;
         }
         while (begin < end) {
             int index = (begin - origin) / PAGE_VERTICES;
-            int offset = (begin - origin) % PAGE_VERTICES;
-            var page = pages[index];
-            int count = Math.min(end - begin, (direct == null ? page.count() : PAGE_VERTICES) - offset);
-            int start = offset, elements = count;
-            Buffer indices = direct == null ? page.indices() : null;
-            if (level != 0) {
-                var lod = level == 1 ? reduced[index] : reduced[index].coarse;
-                start = lod.offset(first);
-                elements = lod.offset(last) - start;
-                indices = lod.indices;
-            }
-            if (pass instanceof TerrainInspection inspection && reduced != null && reduced[index].terrain != null)
-                inspection.terrainRange(count / 3, elements / 3);
-            if (elements > 0) {
-                int binding = LEVELS * index + level;
-                if (direct != null) {
-                    if (binding != boundPageAndLod) pass.setVertexBuffer(direct[binding]);
-                    if (pass instanceof TerrainInspection inspection) inspection.directTriangles(elements, start, level);
-                    else pass.draw(elements, 1, start, 0);
-                } else {
-                    if (boundPageAndLod < 0 || boundPageAndLod / LEVELS != index) pass.setVertexBuffer(page.vertices());
-                    if (binding != boundPageAndLod) pass.setIndexBuffer(indices);
-                    pass.drawIndexed(elements, 1, start, 0, 0);
+            int base = origin + index * PAGE_VERTICES;
+            int stop = Math.min(end, base + PAGE_VERTICES);
+            var lod = level == 0 ? null : level == 1 ? reduced[index] : reduced[index].coarse;
+            int start = lod == null ? begin - base : lod.offset(first);
+            int limit = lod == null ? stop - base : lod.offset(last);
+            int before = lastElements;
+            if (clipCamera != null && level < sectionLevels) {
+                for (int i = first; i < last && cells.get(i).start < stop; i++) {
+                    Cell cell = cells.get(i);
+                    if (!crossesEye(clipReflection ? cell.reflected : cell.bounds)) continue;
+                    int slot = i * sectionLevels + level;
+                    for (int j = sections[slot]; j < sections[slot + 1]; j++) {
+                        Section part = parts.get(j);
+                        // A cell can span several pages. Section addresses are in
+                        // the local index stream, prefixed by the page base.
+                        if (part.start < base || part.start >= base + PAGE_VERTICES) continue;
+                        sectionBounds.min().set(part.x0, clipReflection ? -part.y1 : part.y0, part.z0);
+                        sectionBounds.max().set(part.x1, clipReflection ? -part.y0 : part.y1, part.z1);
+                        if (view.isVisible(sectionBounds, null) && !outsideEyeAxes(sectionBounds)) {
+                            if (submittedTrees != null && part.tree >= 0) submittedTrees.set(part.tree);
+                            continue;
+                        }
+                        binding = drawSpan(pass, index, level, lod, binding, start, part.start - base);
+                        start = part.end - base;
+                    }
                 }
-                lastElements += elements;
-                boundPageAndLod = binding;
             }
-            begin += count;
+            binding = drawSpan(pass, index, level, lod, binding, start, limit);
+            if (pass instanceof TerrainInspection inspection && reduced != null && reduced[index].terrain != null)
+                inspection.terrainRange((stop - begin) / 3, (lastElements - before) / 3);
+            begin = stop;
+            if (begin < end) while (cells.get(first).end <= begin) first++;
         }
-        return boundPageAndLod;
+        return binding;
+    }
+
+    // Only split ranges that can extend behind the eye. Keep distant draws batched
+    // and leave independent shadow casters alone.
+    private boolean crossesEye(BoundingBox box) {
+        var eye = clipCamera.position();
+        var d = clipCamera.direction();
+        var lo = box.min();
+        var hi = box.max();
+        double nearest = d.x() * ((d.x() < 0 ? hi.x() : lo.x()) - eye.x())
+                + d.y() * ((d.y() < 0 ? hi.y() : lo.y()) - eye.y())
+                + d.z() * ((d.z() < 0 ? hi.z() : lo.z()) - eye.z());
+        return nearest < 0;
+    }
+
+    // Frustum face tests alone can accept a wide roof above a downward-looking
+    // eye. Also reject on a box axis when every ray travels away from that box.
+    // The diagonal cone encloses all four corners, even with camera roll.
+    private boolean outsideEyeAxes(BoundingBox box) {
+        var eye = clipCamera.position();
+        var d = clipCamera.direction();
+        var lo = box.min();
+        var hi = box.max();
+        return d.x() > cornerSine && hi.x() < eye.x() || d.x() < -cornerSine && lo.x() > eye.x()
+                || d.y() > cornerSine && hi.y() < eye.y() || d.y() < -cornerSine && lo.y() > eye.y()
+                || d.z() > cornerSine && hi.z() < eye.z() || d.z() < -cornerSine && lo.z() > eye.z();
+    }
+
+    private int drawSpan(RenderPass pass, int index, int level, SceneryLod lod, int bound, int start, int limit) {
+        int elements = limit - start;
+        if (elements == 0) return bound;
+        int binding = LEVELS * index + level;
+        if (direct != null) {
+            if (binding != bound) pass.setVertexBuffer(direct[binding]);
+            if (pass instanceof TerrainInspection inspection) inspection.directTriangles(elements, start, level);
+            else pass.draw(elements, 1, start, 0);
+        } else {
+            var page = pages[index];
+            if (bound < 0 || bound / LEVELS != index) pass.setVertexBuffer(page.vertices());
+            if (binding != bound) pass.setIndexBuffer(lod == null ? page.indices() : lod.indices);
+            pass.drawIndexed(elements, 1, start, 0, 0);
+        }
+        lastElements += elements;
+        return binding;
     }
 
     @Override
@@ -479,6 +727,15 @@ public final class SceneryCells implements Disposable {
         if (cells.isEmpty() || layer < 0 && liveRadius == 0) return;
         if (shadow) testTerrain = false;
         else updateView(camera);
+        clipCamera = !shadow && sections != null ? camera : null;
+        clipReflection = reflection;
+        cornerSine = 1;
+        if (clipCamera != null && camera.projection() == CameraProjection.PERSPECTIVE) {
+            double aspect = camera.viewportWidth() / camera.viewportHeight();
+            double tan = Math.tan(Math.toRadians(camera.fieldOfView()) * .5);
+            double spread = tan * tan * (1 + aspect * aspect);
+            cornerSine = Math.sqrt(spread / (1 + spread)) + 1e-6;
+        }
         boolean useLod = !shadow && reduced != null;
         double focal = focalPixels;
         if (useLod && focal <= 0) focal = camera.viewportHeight() * .5 / Math.tan(Math.toRadians(camera.fieldOfView()) * .5);

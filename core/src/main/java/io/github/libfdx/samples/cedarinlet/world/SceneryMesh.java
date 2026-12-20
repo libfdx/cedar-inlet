@@ -285,28 +285,47 @@ public final class SceneryMesh {
 
     /** Eight supporting planes around a rigged prototype, including its full wind excursion. */
     static final class CrownFootprint {
-        private final double[] limits = new double[8];
+        // One support polygon per metre keeps the wide lower branches from
+        // widening the tip as well, especially when looking down at a tree.
+        private static final int BANDS = 16;
+        private final double[] limits = new double[BANDS * 8];
+        private final double[] low = new double[BANDS], high = new double[BANDS];
 
-        void include(double x, double z, double bend) {
+        CrownFootprint() {
+            Arrays.fill(low, Double.POSITIVE_INFINITY);
+            Arrays.fill(high, Double.NEGATIVE_INFINITY);
+        }
+
+        void include(double x, double y, double z, double bend) {
+            int band = Math.clamp((int) y, 0, BANDS - 1), at = band * 8;
+            low[band] = Math.min(low[band], y);
+            high[band] = Math.max(high[band], y);
             // The rig moves after crown scaling. Inflate in model space using the minimum
             // width (.78) and a unit gust. The diagonal plane normals have length sqrt(2).
             double sway = bend / .78;
             for (int i = 0; i < 2; i++) {
                 double u = i == 0 ? x : -x;
-                limits[i] = Math.max(limits[i], u + sway);
-                limits[2 + i] = Math.max(limits[2 + i], (i == 0 ? z : -z) + sway);
-                limits[4 + i] = Math.max(limits[4 + i], u + z + Math.sqrt(2) * sway);
-                limits[6 + i] = Math.max(limits[6 + i], u - z + Math.sqrt(2) * sway);
+                limits[at + i] = Math.max(limits[at + i], u + sway);
+                limits[at + 2 + i] = Math.max(limits[at + 2 + i], (i == 0 ? z : -z) + sway);
+                limits[at + 4 + i] = Math.max(limits[at + 4 + i], u + z + Math.sqrt(2) * sway);
+                limits[at + 6 + i] = Math.max(limits[at + 6 + i], u - z + Math.sqrt(2) * sway);
             }
         }
 
-        double extent(double nx, double nz) {
+        double extent(double nx, double ny, double nz) {
             int x = nx < 0 ? 1 : 0, z = nz < 0 ? 1 : 0;
             double a = Math.abs(nx), b = Math.abs(nz), diagonal = Math.min(a, b);
             // Express the normal as a positive combination of its two neighbouring
             // planes. This is an upper bound even for an asymmetric branch.
-            return (a - diagonal) * limits[x] + (b - diagonal) * limits[2 + z]
-                    + diagonal * limits[4 + x + 2 * z];
+            double result = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < BANDS; i++) {
+                if (high[i] < low[i]) continue;
+                int at = i * 8;
+                double reach = (a - diagonal) * limits[at + x] + (b - diagonal) * limits[at + 2 + z]
+                        + diagonal * limits[at + 4 + x + 2 * z];
+                result = Math.max(result, reach + ny * (ny < 0 ? low[i] : high[i]));
+            }
+            return result;
         }
 
     }
@@ -325,7 +344,7 @@ public final class SceneryMesh {
             radius = Math.max(radius, 1.22 * Math.sqrt(x * x + z * z) + .072 * Math.abs(y));
             // Decode the actual rig band just like decodeSurface in the vertex shader.
             double bend = Math.max(0, Math.floor((data[i + 6] + 2.) / 16.) - 1) / 128.;
-            footprint.include(x, z, bend);
+            footprint.include(x, y, z, bend);
         }
         return new FirBounds((float) radius + .02f, (max + min) * .5f, (max - min) * .5f + .02f, footprint);
     }
@@ -342,6 +361,10 @@ public final class SceneryMesh {
     // material bindings.
     public SceneryCells cells(int begin, int end, int metres) {
         return new SceneryCells(data, begin, end, metres, budget);
+    }
+
+    public SceneryCells glazing(int begin) {
+        return new SceneryCells(data, begin, count());
     }
 
     SceneryCells treeCells(int begin, int end, int metres) {

@@ -5,6 +5,7 @@ import io.github.libfdx.samples.cedarinlet.world.AlpineShore;
 import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
 import io.github.libfdx.samples.cedarinlet.world.Landing;
 import io.github.libfdx.samples.cedarinlet.world.CedarModels;
+import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 
 import io.github.libfdx.core.Disposable;
@@ -384,7 +385,7 @@ public final class Wildlife implements Disposable {
         a.phase = (a.phase + dt * (bug ? 96 : 4 + visiting * 37)) % TAU;
     }
 
-    public void upload(GraphicsDevice device, Camera camera, float focal) {
+    public void upload(GraphicsDevice device, Camera camera, float focal, ActorVisibility actors) {
         for (Kind kind : KINDS) {
             int k = kind.ordinal();
             if (kind == Kind.SWALLOW) {
@@ -393,11 +394,11 @@ public final class Wildlife implements Disposable {
                         double alpha = visibility(kind, i);
                         if (alpha > 0) birds.put(camera, focal, i, animals[k][i], alpha, sceneTime);
                     }
-                birds.upload(device);
+                birds.upload(device, actors);
                 continue;
             }
             if (!(kind == Kind.TROUT ? fish : airborne)) {
-                models[k].upload(device);
+                models[k].upload(device, actors);
                 continue;
             }
             for (int i = 0; i < animals[k].length; i++) {
@@ -412,15 +413,15 @@ public final class Wildlife implements Disposable {
                 models[k].put(a.distant, a.x, a.y, a.z, a.size + 2 * Math.round(63 * (1 - opacity)),
                         phase * Math.cos(a.bearing), -phase * Math.sin(a.bearing));
             }
-            models[k].upload(device);
+            models[k].upload(device, actors);
         }
     }
 
-    public void draw(RenderPass pass, boolean underwater) {
+    public void draw(RenderPass pass, boolean underwater, boolean player) {
         for (int k = 0; k < KINDS.length; k++) {
-            if (models[k]!=null && (k == Kind.TROUT.ordinal()) == underwater) models[k].draw(pass);
+            if (models[k]!=null && (k == Kind.TROUT.ordinal()) == underwater) models[k].draw(pass, player);
         }
-        if (!underwater) birds.draw(pass);
+        if (!underwater) birds.draw(pass, player);
     }
 
     public Animal animal(Kind kind, int i) {

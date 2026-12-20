@@ -387,6 +387,225 @@ class SceneryLodTest {
     }
 
     @Test
+    void glazingCullsRearRowsWithoutReorderingOverlappingTransparentPanes() {
+        var mesh = new SceneryMesh();
+        for (int z : new int[]{10, -15, 5}) {
+            for (int i = 0; i < 6; i++) {
+                mesh.quad(SceneryMesh.p(-1, 0, z), SceneryMesh.p(1, 0, z), SceneryMesh.p(1, 1, z),
+                        SceneryMesh.p(-1, 1, z), 0, SceneryMesh.WHITE, 1, 1);
+            }
+        }
+        var source = mesh.copyVertices();
+        var panes = mesh.glazing(0);
+        assertArrayEquals(source, mesh.copyVertices());
+        var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1280, 960)
+                .nearFar(.1f, 100).direction(0, 0, 1).update();
+        var starts = new ArrayList<Integer>();
+        var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{RenderPass.class}, (p, method, args) -> {
+                    if (method.getName().equals("draw")) starts.add((int) args[2]);
+                    return null;
+                });
+        panes.draw(pass, camera, false, false, 0, 0, 0);
+        assertEquals(List.of(0, 72), starts);
+        assertEquals(72, panes.lastElements());
+        panes.dispose();
+    }
+
+    @Test
+    void cabinDoorCanSwingIntoViewFromBehindTheEye() {
+        var hinge = ShoreWalk.HINGE;
+        var mesh = new SceneryMesh();
+        // The closed panel is behind an eye facing +X. The shader rotates +Z
+        // into +X, bringing the knob directly in front of this same camera.
+        for (int material = 90; material <= 92; material++) {
+            var normal = SceneryMesh.p(1, 0, 0);
+            mesh.vertex(SceneryMesh.p(hinge.x(), 1, hinge.z() + .9), normal, 0, 0, material, 0);
+            mesh.vertex(SceneryMesh.p(hinge.x(), 1, hinge.z() + 1), normal, 1, 0, material, 0);
+            mesh.vertex(SceneryMesh.p(hinge.x(), 2, hinge.z() + .9), normal, 0, 1, material, 0);
+        }
+        var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1280, 960)
+                .nearFar(.1f, 100).position(hinge.x() + .5f, 1.5f, hinge.z()).direction(1, 0, 0).update();
+        var cells = mesh.cells(0, mesh.count(), 7);
+        var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{RenderPass.class}, (p, method, args) -> null);
+        try {
+            assertTrue(cells.hasSurfaceWithin(camera, false, 2));
+            cells.pack(mesh, 0, 0, 0, null);
+            cells.subdivide(16, mesh.budget);
+            assertTrue(cells.uploadPage(recordingDevice(new ArrayList<>())));
+            cells.draw(pass, camera, false, false, 0, 0, 0);
+            assertEquals(9, cells.lastElements());
+        } finally {
+            cells.dispose();
+        }
+    }
+
+    @Test
+    void eyePlaneCutsOneCellAcrossPagesButNeverClipsItsShadowCasters() {
+        for (boolean direct : new boolean[]{false, true}) {
+            var mesh = new SceneryMesh();
+            var up = SceneryMesh.p(0, 1, 0);
+            // A nonzero suffix, one 16-bit page, then two triangles in the next.
+            // Alternate the original order so a hidden run can't be removed just by
+            // trimming the tail. The last triangle crosses the eye plane.
+            for (int i = -1; i < 21847; i++) {
+                double z = (i & 1) == 0 ? -20 : 20;
+                mesh.vertex(SceneryMesh.p(-1, 0, z), up, 0, 0, SceneryMesh.EARTH, 0);
+                mesh.vertex(SceneryMesh.p(1, 0, z), up, 1, 0, SceneryMesh.EARTH, 0);
+                mesh.vertex(SceneryMesh.p(0, 1, i == 21846 ? 20 : z), up, 0, 1, SceneryMesh.EARTH, 0);
+            }
+            var cells = mesh.cells(3, mesh.count(), 352);
+            cells.pack(mesh, 3, 0, 0, null);
+            cells.subdivide(8, mesh.budget);
+            var device = recordingDevice(new ArrayList<>());
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1280, 960)
+                    .nearFar(.1f, 100).position(0, 0, 0).direction(0, 0, 1).update();
+            var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{RenderPass.class}, (p, method, args) -> null);
+            try {
+                var scratch = direct ? SceneryCells.expansionScratch() : null;
+                assertFalse(cells.uploadPage(device, false, scratch));
+                assertTrue(cells.uploadPage(device, false, scratch));
+                for (boolean reflected : new boolean[]{false, true}) {
+                    for (int sign : new int[]{1, -1}) {
+                        camera.direction(0, 0, sign).update();
+                        cells.draw(pass, camera, reflected, false, 0, 0, 0);
+                        assertEquals(3 * (10923 + 1), cells.lastElements());
+                    }
+                }
+                cells.drawSurvey(pass, camera, 0, 0, 50, null);
+                assertEquals(3 * 21847, cells.lastElements());
+            } finally {
+                cells.dispose();
+            }
+        }
+    }
+
+    @Test
+    void lookingStraightThroughTheFloorExcludesTheRoofAndReversesOnTilt() {
+        var mesh = new SceneryMesh();
+        var up = SceneryMesh.p(0, 1, 0);
+        for (int y : new int[]{0, 6}) {
+            for (var p : List.of(SceneryMesh.p(-10, y, -10), SceneryMesh.p(10, y, -10), SceneryMesh.p(0, y, 10)))
+                mesh.vertex(p, up, 0, 0, SceneryMesh.CEDAR, SceneryMesh.WHITE);
+        }
+        var cells = mesh.cells(0, mesh.count(), 30);
+        cells.pack(mesh, 0, 0, 0, null);
+        cells.subdivide(4, 4, false, mesh.budget);
+        var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1600, 1000)
+                .fieldOfView(44).nearFar(.1f, 100).position(0, 3, 0);
+        var offsets = new ArrayList<Integer>();
+        var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{RenderPass.class}, (p, method, args) -> {
+                    if (method.getName().equals("drawIndexed")) offsets.add((int) args[2]);
+                    return null;
+                });
+        try {
+            assertTrue(cells.uploadPage(recordingDevice(new ArrayList<>())));
+            for (int sign : new int[]{-1, 1}) {
+                camera.direction(.3f, sign * .9f, -.3f).update();
+                cells.draw(pass, camera, false, false, 0, 0, 0);
+                assertEquals(3, cells.lastElements());
+            }
+            assertEquals(List.of(0, 3), offsets);
+            camera.direction(0, 0, -1).update();
+            cells.draw(pass, camera, false, false, 0, 0, 0);
+            assertEquals(6, cells.lastElements());
+        } finally {
+            cells.dispose();
+        }
+    }
+
+    @Test
+    void reducedMountainRangesCullBehindThePlayerAcrossPages() {
+        for (boolean direct : new boolean[]{false, true}) {
+            var mesh = new SceneryMesh();
+            var up = SceneryMesh.p(0, 1, 0);
+            // The eye is well above the terrain, looking along Z. A single cell
+            // spans both sides and crosses a 16-bit page in all three LODs.
+            for (int i = 0; i < 21848; i++) {
+                int z = (i & 1) == 0 ? -1200 : 1200;
+                mesh.vertex(SceneryMesh.p(-1, 0, z), up, 0, 0, MountainBasin.MATERIAL, 0);
+                mesh.vertex(SceneryMesh.p(1, 0, z), up, 1, 0, MountainBasin.MATERIAL, 0);
+                mesh.vertex(SceneryMesh.p(0, 0, z + 1), up, 0, 1, MountainBasin.MATERIAL, 0);
+            }
+            var cells = mesh.cells(0, mesh.count(), 3000);
+            cells.pack(mesh, 0, .1f, 25, new LakeTerrain());
+            cells.subdivide(8, 1, true, mesh.budget);
+            var device = recordingDevice(new ArrayList<>());
+            var counts = new int[3];
+            var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{RenderPass.class, SceneryCells.TerrainInspection.class}, (p, method, args) -> {
+                        if (method.getName().equals("terrainRange")) {
+                            counts[0] += (int) args[0];
+                            counts[1] += (int) args[1];
+                        }
+                        if (method.getName().equals("directTriangles")) counts[2] = (int) args[2];
+                        return null;
+                    });
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1280, 960)
+                    .nearFar(.1f, 3000).fieldOfView(60);
+            try {
+                var scratch = direct ? SceneryCells.expansionScratch() : null;
+                assertFalse(cells.uploadPage(device, false, scratch));
+                assertTrue(cells.uploadPage(device, false, scratch));
+                for (int height : new int[]{200, 400}) for (int sign : new int[]{1, -1}) {
+                    camera.position(0, height, 0).direction(0, 0, sign).update();
+                    counts[0] = counts[1] = 0;
+                    cells.drawLayer(pass, camera, false, 0, 0, 0, 0);
+                    assertEquals(3 * 10924, cells.lastElements());
+                    assertEquals(21848, counts[0]);
+                    assertEquals(10924, counts[1]);
+                    if (direct) assertEquals(height == 200 ? 1 : 2, counts[2]);
+                }
+            } finally {
+                cells.dispose();
+            }
+        }
+    }
+
+    @Test
+    void orderedFoliageKeepsWindAndOnlyCountsSubmittedTrees() {
+        var mesh = new SceneryMesh();
+        var normal = SceneryMesh.p(0, 0, 1);
+        int[] ids = {5, 2, 6, 3};
+        for (int id : ids) {
+            double z = id == 6 ? .25 : id == 2 ? -2 : 2;
+            // Tree 6 bends forward into view even with its resting pose behind the eye.
+            for (var p : List.of(SceneryMesh.p(-.1, 0, z), SceneryMesh.p(.1, 0, z), SceneryMesh.p(0, 1, z)))
+                mesh.vertex(p, normal, id == 6 ? 16 * 65 : 0, 0, SceneryMesh.PINE, SceneryMesh.WHITE);
+        }
+        var trees = mesh.treeCells(0, mesh.count(), 5, ids);
+        trees.pack(mesh, 0, 0, 0, null);
+        trees.subdivideFoliage(mesh.budget);
+        var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1280, 960)
+                .nearFar(.1f, 100).position(0, .5f, 0).direction(0, 0, -1).update();
+        var draws = new ArrayList<Integer>();
+        var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{RenderPass.class}, (p, method, args) -> {
+                    if (method.getName().equals("drawIndexed")) draws.add((int) args[2]);
+                    return null;
+                });
+        var submitted = new BitSet();
+        try {
+            assertTrue(trees.uploadPage(recordingDevice(new ArrayList<>())));
+            trees.drawLayer(pass, camera, false, 0, 0, 0, 0, 650, submitted);
+            assertEquals(List.of(3), draws);
+            assertEquals(6, trees.lastElements());
+            assertArrayEquals(new int[]{2, 6}, submitted.stream().toArray());
+            camera.direction(0, 0, 1).update();
+            submitted.clear();
+            draws.clear();
+            trees.drawLayer(pass, camera, false, 0, 0, 0, 0, 650, submitted);
+            assertEquals(List.of(0, 6), draws);
+            assertArrayEquals(new int[]{3, 5, 6}, submitted.stream().toArray());
+        } finally {
+            trees.dispose();
+        }
+    }
+
+    @Test
     void hidingANeighbourDoesNotChangeTheDetailOfAVisibleSurface() {
         var mesh = new SceneryMesh();
         mesh.box(90, 12, 390, 1.6, .05, 1.6, SceneryMesh.CEDAR, SceneryMesh.WHITE);
@@ -572,6 +791,14 @@ class SceneryLodTest {
             assertEquals(List.of(2, 1, 2, 1, 1), instances);
             assertEquals(7, draws.cards);
             assertEquals(5, draws.cardBatches);
+            // Now the *first* stand in that immutable buffer is behind the player.
+            // The visible tail must survive on its own, even without a cached bank.
+            camera.direction(0, 0, 1).update();
+            forest.basin.enabled = false;
+            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
+            forest.drawCards(pass, camera, false, 0, draws);
+            assertEquals(8, draws.cards);
+            assertEquals(6, draws.cardBatches);
         } finally {
             forest.dispose();
         }
@@ -611,6 +838,97 @@ class SceneryLodTest {
             camera.position(0, 1, 0).lookAt(0, 0, -20).update();
             forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
             assertEquals(close, submittedTriangles(forest, false));
+        } finally {
+            forest.dispose();
+        }
+    }
+
+    @Test
+    void downwardViewRejectsACrownAboveTheTopEdgeButKeepsItWhenLookingUp() throws IOException {
+        var lake = new LakeTerrain();
+        var forest = new ForestStands(lake);
+        var device = recordingDevice(new ArrayList<>());
+        try {
+            var stones = ShoreAssets.stones(forest);
+            forest.plant(SceneryMesh.p(0, 0, -8), 16, .25);
+            forest.prepare(device, new SceneryMesh(), MODELS, stones, lake);
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1600, 1000)
+                    .nearFar(.1f, 2000).fieldOfView(44).position(0, 2, 0);
+            var copies = new ArrayList<Integer>();
+            var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{RenderPass.class}, (p, method, args) -> {
+                        if (method.getName().equals("drawIndexed")) copies.add((int) args[1]);
+                        return null;
+                    });
+            for (boolean down : new boolean[]{true, false, true}) {
+                camera.direction(0, down ? -.9f : .5f, -.44f).update();
+                forest.prepareView(device, camera, false, 1200, 1, false, 0, null, false);
+                copies.clear();
+                forest.drawNeedles(pass, false, 0);
+                assertEquals(down ? List.of() : List.of(1), copies);
+            }
+        } finally {
+            forest.dispose();
+        }
+    }
+
+    @Test
+    void oneVisibleRockDoesNotKeepTheFarSideOfItsBlockBehindThePlayer() throws IOException {
+        var lake = new LakeTerrain();
+        var forest = new ForestStands(lake);
+        var device = recordingDevice(new ArrayList<>());
+        try {
+            var stones = ShoreAssets.stones(forest);
+            // A single 192 m block with two equal stones at Z=24 and Z=168.
+            var asset = ByteBuffer.allocate(8 + 2 * BasinTalus.SHAPES + 2 * 15);
+            asset.putInt(BasinTalus.MAGIC).putShort((short) 0).putShort((short) 0).putShort((short) 2);
+            for (int z : new int[]{8192, 57344}) {
+                asset.putShort((short) 0).putShort((short) z).putFloat(0).putShort((short) 256);
+                asset.put((byte) 0).putShort((short) 0).putShort((short) 0);
+            }
+            for (int i = 1; i < BasinTalus.SHAPES; i++) asset.putShort((short) 0);
+            forest.prepareTalus(asset.array());
+            forest.prepare(device, new SceneryMesh(), MODELS, stones, lake);
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1280, 960)
+                    .nearFar(.1f, 1000).position(0, 0, 96);
+            var copies = new ArrayList<Integer>();
+            var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{RenderPass.class}, (p, method, args) -> {
+                        if (method.getName().equals("drawIndexed")) copies.add((int) args[1]);
+                        return null;
+                    });
+            for (boolean mirror : new boolean[]{false, true}) for (int sign : new int[]{1, -1}) {
+                camera.direction(0, 0, sign).update();
+                forest.prepareView(device, camera, mirror, 900, 1, false, 0, null, false);
+                copies.clear();
+                forest.drawSolids(pass, mirror, 0, false);
+                assertEquals(List.of(1), copies);
+            }
+        } finally {
+            forest.dispose();
+        }
+    }
+
+    @Test
+    void lookingDownAndTurningRebuildsTheVisibleForestEvenWithNearlyIdenticalForwardVectors() throws IOException {
+        var lake = new LakeTerrain();
+        var forest = new ForestStands(lake);
+        var device = recordingDevice(new ArrayList<>());
+        try {
+            var stones = ShoreAssets.stones(forest);
+            forest.placeFittedStone(2, SceneryMesh.p(75, 0, 0), 1, .1, new double[2]);
+            forest.prepare(device, new SceneryMesh(), MODELS, stones, lake);
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1600, 800)
+                    .fieldOfView(48).nearFar(.1f, 2000).position(0, 100, 0);
+            for (boolean reflected : new boolean[]{false, true}) {
+                camera.direction(0, -1, -.02f).update();
+                assertTrue(forest.prepareView(device, camera, reflected, 900, 1, false, 0, null, false));
+                assertFalse(submittedTriangles(forest, reflected).isEmpty());
+                assertFalse(forest.prepareView(device, camera, reflected, 900, 1, false, 0, null, false));
+                camera.direction(.02f, -1, 0).update();
+                assertTrue(forest.prepareView(device, camera, reflected, 900, 1, true, 0, null, false));
+                assertTrue(submittedTriangles(forest, reflected).isEmpty());
+            }
         } finally {
             forest.dispose();
         }

@@ -8,6 +8,7 @@ import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;
 import io.github.libfdx.samples.cedarinlet.boating.PaddlePose;
 import io.github.libfdx.samples.cedarinlet.boating.Paddler;
 import io.github.libfdx.samples.cedarinlet.boating.WaterContacts;
+import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.render.Backdrop;
 import io.github.libfdx.samples.cedarinlet.render.LakeSurface;
 import io.github.libfdx.samples.cedarinlet.render.ReflectionBudget;
@@ -375,6 +376,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
     private OffscreenTarget bed, basinBed, distantShadows, worldShadows;
     private boolean worldReady;
     private SceneryMesh.DistanceModel boatMesh;
+    private final ActorVisibility actors = new ActorVisibility();
     private boolean distantBoat, distantCrew;
     private SceneryCells mountains, shoreGround, buildingsAndDock, woodland, needles;
     private SceneryCells warehouse;
@@ -409,7 +411,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
     private PostProcessor effects;
     private Buffer vertices, identity;
     private ForestStands forest;
-    private int firstGlass, firstSmoke, total;
+    private SceneryCells glazing;
+    private int firstSmoke, total;
     private SceneryMesh.DistanceModel crewMesh;
     private FdxFuture<byte[]> crewData;
     private FdxFuture<ImageData> crewColorImage, crewSurfaceImage;
@@ -1136,9 +1139,10 @@ public final class CedarInletApplication extends ApplicationAdapter {
         int boatFirst = mesh.count();
         openingScene.models.canoe(mesh);
         boatMesh = own(mesh.distanceModel(device, boatFirst, .13f, 1.25f));
-        firstGlass = mesh.count();
+        int firstGlass = mesh.count();
         Warehouse.glazing(mesh);
         firstSmoke = mesh.count();
+        glazing = own(mesh.glazing(firstGlass));
         var mouth = Boathouse.FLUE_MOUTH;
         mesh.box(mouth.x() - 1.1, mouth.y(), mouth.z() - 1.25, 4.5, 4.4, 2.5, 20, WHITE);
         total = mesh.count();
@@ -2581,14 +2585,15 @@ public final class CedarInletApplication extends ApplicationAdapter {
             canoe.wake.upload(device, wakeMap);
             contacts.upload(device);
         }
+        actors.update(camera);
         if (wildlife.airborne || wildlife.fish) {
             wildlife.update(elapsed, frozen || suspended ? 0 : sceneStep, canoe, lake);
-            wildlife.upload(device, camera, focalPixels);
+            wildlife.upload(device, camera, focalPixels, actors);
         }
         if (on(ANIMALS)) {
             if (benchmark == null) mammals.update(frozen || suspended ? 0 : dt, canoe, lake);
             var herd = benchmark == null ? mammals : benchmark.herd(canoe, lake);
-            mammals.upload(device, camera, focalPixels, herd);
+            mammals.upload(device, camera, focalPixels, herd, actors);
             mammals.writePoses(parameters, herd, camera, lake, (float) elapsed);
         } else {
             mammals.writePoses(parameters, null, camera, lake, (float) elapsed);
@@ -3187,16 +3192,20 @@ public final class CedarInletApplication extends ApplicationAdapter {
         return captureSelection && inspector.active() && !inspector.inset.visible();
     }
 
-    private BackdropUpdate prepareBackdrop(GraphicsFrame frame, OffscreenTarget target, int mode, boolean cacheScenery,
-            int minimumFrames) {
-        var bank = mode == MAIN ? mainBank : mirrorBank;
-        boolean cloudUpdate = on(SKY) && on(CLOUDS) && skyCoverage > 0
-                && clouds.updateView(frame, camera, cloudDensity, mode == REFLECTION,
+    private boolean prepareCloudView(GraphicsFrame frame, Camera lens, int mode) {
+        return on(SKY) && on(CLOUDS) && skyCoverage > 0
+                && clouds.updateView(frame, lens, cloudDensity, mode == REFLECTION,
                 morning, on(SUN), elapsed, aerialPerspective,
                 mode == MAIN ? cloudWidth : reflectedCloudSize(cloudWidth),
                 mode == MAIN ? cloudHeight : reflectedCloudSize(cloudHeight),
                 512 + (mode == MAIN ? 0 : CloudSky.chartHeight(cloudHeight)),
                 graphicsSettings.quality() == GraphicsSettings.Quality.PERFORMANCE);
+    }
+
+    private BackdropUpdate prepareBackdrop(GraphicsFrame frame, OffscreenTarget target, int mode, boolean cacheScenery,
+            int minimumFrames) {
+        var bank = mode == MAIN ? mainBank : mirrorBank;
+        boolean cloudUpdate = (mode != MAIN || !recordOnly()) && prepareCloudView(frame, camera, mode);
         if (cloudUpdate) {
             // Only surfaces reached through the cloud layer change when the cloud chart moves.
             // From the shore the distant peaks follow the bank's regular lighting refresh.
@@ -3325,6 +3334,9 @@ public final class CedarInletApplication extends ApplicationAdapter {
 
     // The observer borrows the player's buffers and maps until the next player update.
     private Texture replayPlayer(GraphicsFrame frame, Camera view) {
+        // The inset already contains the player sky. Its directional chart cannot cover
+        // rays behind the player, so refresh the main chart for the observer before replay.
+        prepareCloudView(frame, view, MAIN);
         boolean bank = playerDraws.captured(PlayerDraws.Stage.BANK);
         if (bank) {
             inspectionLens(mainBank.beginInspection(view, radiance, bankScale), true);
@@ -4016,7 +4028,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
             pass.setTextureBinding(1, 10, environmentSky());
             pass.setTextureBinding(1, 26, warehouseFinish);
             pass.setTextureBinding(1, 28, warehouseProbes);
-            pass.draw(firstSmoke - firstGlass, 1, firstGlass, 0);
+            glazing.draw(pass, camera, false, false, 0, 0, 0);
         }
         if (mode == MAIN && !wireActive && on(TREES) && immersion <= 0
                 && graphicsSettings.quality() == GraphicsSettings.Quality.FULL && needles.hasSurfaceWithin(camera, false, 17)) {
@@ -4219,7 +4231,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
             if (mode == Wildlife.FISH_PASS) {
                 bind(pass, mode, MAIN, false, false);
                 pass.setTextureBinding(1, 20, waterMesh.survey());
-                drawTrout(pass);
+                drawTrout(pass, false);
                 return;
             }
             if (mode == MAIN && enclosed) {
@@ -4264,8 +4276,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
             if (mode == SUN_SHADOW) {
                 bind(pass, mode, mode, false, false);
                 if (on(BOAT)) boatMesh.draw(pass, identity, 1, distantBoat);
-                if (wildlife.airborne) drawBirdsAndInsects(pass);
-                if (on(ANIMALS)) drawMammals(pass);
+                if (wildlife.airborne) drawBirdsAndInsects(pass, false);
+                if (on(ANIMALS)) drawMammals(pass, false);
                 if (on(BOAT) && boarded && crewMesh != null) {
                     bind(pass, mode, mode, true, false);
                     crewMesh.draw(pass, identity, 1, distantCrew);
@@ -4303,11 +4315,13 @@ public final class CedarInletApplication extends ApplicationAdapter {
             }
             if (!survey && !drawingBank) {
                 bind(pass, mode, gpuPipeline, false, false);
-                if (on(BOAT)) boatMesh.draw(pass, identity, 1, distantBoat);
-                if (wildlife.airborne) drawBirdsAndInsects(pass);
-                if (mode == MAIN && wildlife.fish && (underwater || !on(LAKE))) drawTrout(pass);
-                if (on(ANIMALS)) drawMammals(pass);
-                if (on(BOAT) && boarded && crewMesh != null) {
+                // Enclose the 4.96 m hull, rider and paddle throughout the stroke.
+                boolean boatVisible = on(BOAT) && (reflected || actors.visible(canoe.x, hull.heave, canoe.z, 4));
+                if (boatVisible) boatMesh.draw(pass, identity, 1, distantBoat);
+                if (wildlife.airborne) drawBirdsAndInsects(pass, mode == MAIN);
+                if (mode == MAIN && wildlife.fish && (underwater || !on(LAKE))) drawTrout(pass, true);
+                if (on(ANIMALS)) drawMammals(pass, mode == MAIN);
+                if (boatVisible && boarded && crewMesh != null) {
                     bind(pass, mode, mode, true, false);
                     crewMesh.draw(pass, identity, 1, distantCrew);
                 }
@@ -4666,22 +4680,22 @@ public final class CedarInletApplication extends ApplicationAdapter {
         waterMesh.draw(pass);
     }
 
-    private void drawTrout(RenderPass pass) {
+    private void drawTrout(RenderPass pass, boolean player) {
         // Reuse the animal color and foliage slots for the bed and caustics.
         pass.setTextureBinding(1, 0, bed.color());
         pass.setTextureBinding(1, 8, shoreDeposits);
-        wildlife.draw(pass, true);
+        wildlife.draw(pass, true, player);
     }
 
-    private void drawBirdsAndInsects(RenderPass pass) {
+    private void drawBirdsAndInsects(RenderPass pass, boolean player) {
         pass.setTextureBinding(1, 0, plumage);
-        wildlife.draw(pass, false);
+        wildlife.draw(pass, false, player);
     }
 
-    private void drawMammals(RenderPass pass) {
+    private void drawMammals(RenderPass pass, boolean player) {
         pass.setTextureBinding(1, 0, coats);
         pass.setTextureBinding(1, 12, gaitData);
-        mammals.draw(pass);
+        mammals.draw(pass, player);
     }
 
     private void drawRange(RenderPass pass, int mode, int pipelineIndex, int start, int count) {

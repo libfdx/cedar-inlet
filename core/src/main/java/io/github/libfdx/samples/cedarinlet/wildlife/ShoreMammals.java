@@ -11,6 +11,7 @@ import io.github.libfdx.samples.cedarinlet.world.AlpineShore;
 import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
 import io.github.libfdx.samples.cedarinlet.world.Landing;
 import io.github.libfdx.samples.cedarinlet.world.ModelGeometry;
+import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import java.nio.ByteBuffer;
 import java.util.Random;
@@ -473,12 +474,8 @@ public final class ShoreMammals implements Disposable {
         }
     }
 
-    public void upload(GraphicsDevice device, Camera camera, float focal) {
-        upload(device, camera, focal, this);
-    }
-
     /** Borrow the supplied simulation's poses for this frame, using this renderer's existing models. */
-    public void upload(GraphicsDevice device, Camera camera, float focal, ShoreMammals simulation) {
+    public void upload(GraphicsDevice device, Camera camera, float focal, ShoreMammals simulation, ActorVisibility actors) {
         Animal[] animals = simulation.animals;
         for (int i = 0; i < animals.length; i++) {
             Animal a = animals[i];
@@ -487,11 +484,11 @@ public final class ShoreMammals implements Disposable {
             a.distant = batch.model.distant(camera, focal, a.x, a.footY, a.z, a.size, a.distant);
             batch.put(a.distant, a.x, a.footY, a.z, 2 * i + a.size, Math.cos(a.heading), -Math.sin(a.heading));
         }
-        for (var model : models) model.upload(device);
+        for (var model : models) model.upload(device, actors);
     }
 
-    public void draw(RenderPass pass) {
-        for (var model : models) model.draw(pass);
+    public void draw(RenderPass pass, boolean player) {
+        for (var model : models) model.draw(pass, player);
     }
 
     @Override

@@ -143,6 +143,14 @@ public final class OpeningScene {
             default -> 0;
         };
         result.pack(mesh, start, spacing, range, soil ? lake : null, shift);
+        switch (layer) {
+            case MOUNTAINS -> result.subdivide(16, 4, true, mesh.budget);
+            case BUILDINGS -> result.subdivide(16, 4, false, mesh.budget);
+            case FITTINGS, DOCK -> result.subdivide(6, 4, false, mesh.budget);
+            case SEDGES, TRUNKS, NEEDLES -> result.subdivideFoliage(mesh.budget);
+            case GROUND -> result.subdivide(8, 3, false, mesh.budget);
+            case COVER -> result.subdivide(4, mesh.budget);
+        }
         result.nearRowsFirst = layer == Layer.MOUNTAINS;
         if (layer.ordinal() != published) throw new IllegalStateException("Unexpected opening layer " + layer);
         layers[layer.ordinal()] = result;

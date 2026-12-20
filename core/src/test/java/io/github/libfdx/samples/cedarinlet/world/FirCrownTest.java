@@ -51,6 +51,10 @@ final class FirCrownTest {
                     double bend = VegetationWind.bend(16, y, Math.hypot(x, z));
                     closest = Math.max(closest, fx * dx + fy * (y - b.center()) + fz * dz + Math.abs(h) * bend);
                 }
+                // A closer rejection shortens batch reuse. Even under a full gust the
+                // tree must remain behind the plane throughout that shorter move.
+                double clearance = ForestStands.firClearance(-8, fx, fy, fz, scale, b, c, s, stand);
+                assertTrue(clearance <= 8 - scale * closest - .051);
                 assertFalse(ForestStands.behindEye(-2.551 - scale * closest, fx, fy, fz, scale, b, c, s, stand));
                 assertTrue(ForestStands.behindEye(-50, fx, fy, fz, scale, b, c, s, stand));
             }

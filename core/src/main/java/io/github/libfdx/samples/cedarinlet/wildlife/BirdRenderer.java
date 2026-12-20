@@ -4,6 +4,7 @@ import io.github.libfdx.core.Disposable;
 import io.github.libfdx.graphics.*;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.samples.cedarinlet.world.CedarModels;
+import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import io.github.libfdx.samples.cedarinlet.world.VegetationWind;
 import java.nio.ByteBuffer;
@@ -16,7 +17,7 @@ final class BirdRenderer implements Disposable {
     private final SceneryMesh.Indexed[] meshes = new SceneryMesh.Indexed[SPECIES.length * LEVELS];
     private final Buffer[] instances = new Buffer[meshes.length];
     private final ByteBuffer[] poses = new ByteBuffer[meshes.length];
-    private final int[] counts = new int[meshes.length];
+    private final int[] counts = new int[meshes.length], visible = new int[meshes.length];
 
     private int prepared;
     private boolean disposed;
@@ -69,19 +70,21 @@ final class BirdRenderer implements Disposable {
         return (int) Math.round(Math.clamp(value, 0., 1.) * steps);
     }
 
-    void upload(GraphicsDevice device) {
+    void upload(GraphicsDevice device, ActorVisibility actors) {
         for (int k = 0; k < poses.length; k++) {
             ByteBuffer b = poses[k];
             b.flip();
             counts[k] = b.remaining() / STRIDE;
+            visible[k] = actors.visiblePrefix(b, 1);
             if (counts[k] > 0) device.writeBuffer(instances[k], b);
             b.clear();
         }
     }
 
-    void draw(RenderPass pass) {
+    void draw(RenderPass pass, boolean player) {
+        int[] selected = player ? visible : counts;
         for (int k = 0; k < meshes.length; k++)
-            if (counts[k] > 0) meshes[k].draw(pass, instances[k], counts[k]);
+            if (selected[k] > 0) meshes[k].draw(pass, instances[k], selected[k]);
     }
 
     @Override
