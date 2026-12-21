@@ -1,6 +1,6 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.graphics.g3d.GlbGeometry;
+import io.github.libfdx.graphics.g3d.asset.GlbGeometry;
 
 /** Shared iteration order for the offline lighting bake and the live mesh. Each paint has
  * its own glTF material. Two triangles may share a rectangular lightmap chart (ABC, BDC). */

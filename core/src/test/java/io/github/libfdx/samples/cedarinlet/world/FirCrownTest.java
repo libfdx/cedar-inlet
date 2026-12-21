@@ -5,12 +5,35 @@ import static io.github.libfdx.samples.cedarinlet.world.ModelFixtures.MODELS;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.io.IOException;
+import java.nio.FloatBuffer;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 final class FirCrownTest {
+    @Test
+    void liveCardsKeepEveryTransformAndStableOrderWithinDepthBands() {
+        var order = new ForestStands.CardOrder();
+        var cards = FloatBuffer.allocate(36);
+        order.nearFirst(cards, 0, 0, 0);
+        float[] far = {7, 0, 1500, 1, 4, -1};
+        float[] a = {7, 0, 12, 1, 0, 1};
+        float[] b = {7, 0, 11, 1, 8, 1};
+        float[] high = {7, 20, 2, 2, 12, 1};
+        cards.put(far).put(high).put(a).put(b);
+        order.nearFirst(cards, 7, 8, 2);
+        assertEquals(24, cards.position());
+        float[] sorted = new float[24];
+        cards.flip().get(sorted);
+        assertArrayEquals(FloatBuffer.allocate(24).put(a).put(b).put(high).put(far).array(), sorted);
+        cards.clear().put(a).put(high);
+        order.nearFirst(cards, 7, 36, 2);
+        assertEquals(12, cards.position());
+        assertEquals(12, cards.get(4));
+        assertEquals(0, cards.get(10));
+    }
+
     @Test
     void debugTransitionUsesTheShaderBandWithoutBatchPadding() {
         assertFalse(FirCrown.inTransition(1900, 10, 0, 0));
@@ -176,7 +199,8 @@ final class FirCrownTest {
                         right = x;
                     }
                     if (right >= left && !pole) {
-                        assertTrue(outlines[form].contains(left - 1., y - 1., right - left + 3., 3.),
+                        int pad = form == FirCrown.BROAD.ordinal() || form == FirCrown.OPEN_PINE.ordinal() ? 2 : 1;
+                        assertTrue(outlines[form].contains(left - pad, y - pad, right - left + 1 + 2 * pad, 1 + 2 * pad),
                                 "Clipped crown in capture " + column + ", " + row + " at scanline " + y);
                     }
                     int elevation = row % FirCrown.ELEVATIONS;

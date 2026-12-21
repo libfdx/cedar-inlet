@@ -1,13 +1,14 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.core.ProviderId;
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.RenderPass;
-import io.github.libfdx.graphics.RenderPassCompatibility;
-import io.github.libfdx.graphics.RenderPipeline;
-import io.github.libfdx.graphics.Texture;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.pipeline.RenderPassCompatibility;
+import io.github.libfdx.graphics.pipeline.RenderPipeline;
 import io.github.libfdx.graphics.shader.runtime.ShaderParameterBlock;
+import io.github.libfdx.graphics.texture.Texture;
 import io.github.libfdx.samples.cedarinlet.world.SceneryCells;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.function.UnaryOperator;
 
@@ -168,6 +169,13 @@ public final class PlayerDraws implements RenderPass, SceneryCells.TerrainInspec
     @Override
     public void terrainRange(int original, int submitted) {
         if (record) selection.terrainRange(original, submitted);
+    }
+
+    @Override
+    public void indexedTerrain(Buffer buffer, ByteBuffer indices, int count, int first, int level) {
+        if (pass != null) pass.drawIndexed(count, 1, first, 0, 0);
+        commands.add(Op.INDEXED, null, count, 1, first, 0, 0);
+        if (record) selection.indexedTerrain(buffer, indices, count, first, level);
     }
 
     @Override

@@ -2,14 +2,14 @@ package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.core.Disposable;
 import io.github.libfdx.core.ProviderId;
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.RenderPass;
-import io.github.libfdx.graphics.RenderPipeline;
-import io.github.libfdx.graphics.Texture;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.pipeline.RenderPipeline;
 import io.github.libfdx.graphics.shader.reflection.ShaderParameterHandle;
 import io.github.libfdx.graphics.shader.runtime.ShaderParameterBlock;
+import io.github.libfdx.graphics.texture.Texture;
 import io.github.libfdx.samples.cedarinlet.world.SceneryCells;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import java.nio.ByteBuffer;
@@ -26,8 +26,8 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
     private static final int STATIC = 0, ANIMATED = 1, GRASS = 2, WATER = 3, DIRECT = 4, STROKE = 5, SEDGE = 6, SKIP = -1;
 
     private static final class Page {
-        final Buffer triangles;
-        final ByteBuffer source;
+        Buffer triangles;
+        ByteBuffer source;
         final int level;
         Buffer lines;
 
@@ -45,6 +45,9 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
         int kind, first, count, copies, level;
     }
 
+    // The main pass and bank borrow separate shore and mountain streams.
+    private final ArrayList<Page> terrain = new ArrayList<>();
+    private ByteBuffer terrainEdges;
     private final IdentityHashMap<Buffer, Page> pages = new IdentityHashMap<>();
     private final ArrayList<Page> uploads = new ArrayList<>();
     private int prepared;
@@ -91,6 +94,21 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
     /** Expand just the selected pages, once, even when one page has many draw ranges. */
     public void prepareSelection(GraphicsDevice device) {
         if (selectedEdges) return;
+        // A new selection can change the terrain indices without changing the buffer.
+        // Regenerate those edges once and reuse their storage while the player moves.
+        for (int i = 0; i < terrain.size(); i++) {
+            var entry = terrain.get(i);
+            if (entry.source == null) continue;
+            int capacity = entry.triangles.size() * 2;
+            if (terrainEdges == null || terrainEdges.capacity() < capacity)
+                terrainEdges = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder());
+            if (entry.lines == null || entry.lines.size() < capacity) {
+                if (entry.lines != null) entry.lines.dispose();
+                entry.lines = device.createBuffer(BufferDescriptor.index("Cedar terrain edges", capacity));
+            }
+            expand(entry.source, terrainEdges);
+            device.writeBuffer(entry.lines, terrainEdges);
+        }
         int capacity = 0;
         for (int i = 0; i < size; i++) {
             var page = draws.get(i).page;
@@ -112,6 +130,11 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
             if (entry.lines != null) entry.lines.dispose();
             entry.lines = null;
         }
+        for (Page entry : terrain) {
+            if (entry.lines != null) entry.lines.dispose();
+            entry.lines = null;
+        }
+        terrainEdges = null;
         prepared = 0;
         selectedEdges = false;
     }
@@ -150,6 +173,11 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
     }
 
     private void reset() {
+        for (int i = 0; i < terrain.size(); i++) {
+            var entry = terrain.get(i);
+            entry.triangles = null;
+            entry.source = null;
+        }
         size = primaryTriangles = reducedTriangles = waterTriangles = 0;
         originalTerrain = submittedTerrain = 0;
         selectedEdges = false;
@@ -249,6 +277,22 @@ public final class Wireframe implements SceneryMesh.IndexSink, SceneryCells.Terr
         if (page == null || !inspecting && page.lines == null || baseVertex != 0 || firstInstance != 0)
             throw new IllegalStateException("Unexpected Cedar Inlet mesh binding");
         record(page, kind, count, copies, first, page.level);
+    }
+
+    @Override
+    public void indexedTerrain(Buffer buffer, ByteBuffer indices, int count, int first, int level) {
+        if (kind == SKIP) return;
+        for (int i = 0; i < terrain.size(); i++) {
+            var entry = terrain.get(i);
+            if (entry.triangles != null && entry.triangles != buffer) continue;
+            entry.triangles = buffer;
+            entry.source = indices;
+            record(entry, kind, count, 1, first, level);
+            return;
+        }
+        var entry = new Page(buffer, indices, level);
+        terrain.add(entry);
+        record(entry, kind, count, 1, first, level);
     }
 
     @Override

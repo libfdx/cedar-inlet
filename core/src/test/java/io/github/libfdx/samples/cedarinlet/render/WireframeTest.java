@@ -1,15 +1,15 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
-import io.github.libfdx.graphics.Buffer;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.RenderPass;
-import io.github.libfdx.graphics.RenderPipeline;
-import io.github.libfdx.graphics.Texture;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.pipeline.RenderPipeline;
 import io.github.libfdx.graphics.shader.reflection.ShaderParameter;
 import io.github.libfdx.graphics.shader.reflection.ShaderParameterLayout;
 import io.github.libfdx.graphics.shader.reflection.ShaderScalarType;
 import io.github.libfdx.graphics.shader.reflection.ShaderValueType;
 import io.github.libfdx.graphics.shader.runtime.ShaderParameterBlock;
+import io.github.libfdx.graphics.texture.Texture;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;

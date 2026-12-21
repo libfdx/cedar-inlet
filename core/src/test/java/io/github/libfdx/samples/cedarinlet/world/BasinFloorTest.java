@@ -197,6 +197,16 @@ class BasinFloorTest {
     }
 
     @Test
+    void liveGrassKeepsFadingTuftsButExcludesThePlacementCacheMargin() {
+        for (float scale : new float[]{.25f, 1f, 2.2f, 4.4f}) {
+            float reach = 13.4f + 3.54f * scale;
+            assertTrue(GrassBlades.withinTuftRange(.6 * reach, -.8 * reach, 0, scale, .05));
+            assertFalse(GrassBlades.withinTuftRange(0, 0, reach + 1, scale, .05));
+            assertTrue(GrassBlades.withinTuftRange(0, 0, reach + 2.5, scale, 2.6));
+        }
+    }
+
+    @Test
     void lowGrassModelRespectsThePlantedFootAndCrownAtFullGust() {
         for (String name : new String[]{"bunchgrass", "panicle"}) {
             var mesh = new SceneryMesh();
@@ -213,6 +223,12 @@ class BasinFloorTest {
                 }
                 double h = v[i + 1], radius = Math.hypot(v[i], v[i + 2]);
                 assertTrue(radius * (flower ? 1.12 : 1.) <= .236);
+                // panicleSurface first removes the signed half-width, then
+                // expands along a camera-facing axis. Allow both offsets.
+                double side = flower ? Math.abs(v[i + 6] - 1.) * .01 : 0;
+                double span = (radius + side) * (flower ? 1.12 : 1.);
+                double rise = Math.max(.0125, h * 1.18) + 1.13 * span;
+                assertTrue(Math.hypot(span, rise) + side * 1.12 <= GrassBlades.TUSSOCK_RADIUS);
                 double wind = .24 * h * h;
                 if (h < 0) {
                     assertTrue(h <= -.011 && radius + wind * 1.18 <= .079);

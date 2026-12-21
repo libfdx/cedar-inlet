@@ -2,9 +2,9 @@ package io.github.libfdx.samples.cedarinlet;
 
 import io.github.libfdx.graphics.g2d.TextureRegion;
 import io.github.libfdx.ui.Ui;
-import io.github.libfdx.ui.UiColor;
 import io.github.libfdx.ui.UiContent;
 import io.github.libfdx.ui.UiScope;
+import io.github.libfdx.ui.style.UiColor;
 
 final class InletMenu {
     private InletMenu() {

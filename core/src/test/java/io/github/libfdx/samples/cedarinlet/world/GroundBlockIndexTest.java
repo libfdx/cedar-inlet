@@ -2,9 +2,9 @@ package io.github.libfdx.samples.cedarinlet.world;
 
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;

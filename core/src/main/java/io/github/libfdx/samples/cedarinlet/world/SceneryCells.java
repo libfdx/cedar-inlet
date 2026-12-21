@@ -1,18 +1,17 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.samples.cedarinlet.render.Backdrop;
-
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.RenderPass;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
 import io.github.libfdx.graphics.g3d.lod.InstanceLodView;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.pass.RenderPass;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
+import io.github.libfdx.samples.cedarinlet.render.Backdrop;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -30,6 +29,8 @@ public final class SceneryCells implements Disposable {
 
         void directTriangles(int count, int first, int level);
 
+        void indexedTerrain(Buffer buffer, ByteBuffer indices, int count, int first, int level);
+
     }
 
     // A whole number of triangles, addressable by unsigned 16-bit indices on every provider.
@@ -39,6 +40,7 @@ public final class SceneryCells implements Disposable {
     private int lastElements;
     private int[] sections;
     private int sectionLevels;
+    private byte[] cellPlanes;
     private ArrayList<Section> parts;
     private final BoundingBox sectionBounds = BoundingBox.of(Vector3.of(0, 0, 0), Vector3.of(0, 0, 0));
     private Camera clipCamera;
@@ -56,8 +58,10 @@ public final class SceneryCells implements Disposable {
     private float nearRange;
     private int origin;
     public BasinVisibility basin;
-    boolean nearRowsFirst;
+    private boolean mountainTiles;
     private boolean testTerrain;
+    private int blockers;
+    private byte[] sectionBlockers;
     private final BasinVisibility.VisibilityCache horizon = new BasinVisibility.VisibilityCache();
     private boolean disposed;
     // Store one compact bound per section, including on the browser. Derive the
@@ -71,6 +75,94 @@ public final class SceneryCells implements Disposable {
                     Vector3.of(bounds.max().x(), -bounds.min().y(), bounds.max().z())));
         }
 
+    }
+
+    /** The basin tiles can contain a visible summit above a completely hidden valley. */
+    void mountainOcclusion() {
+        mountainTiles = true;
+        horizon.trackHeights();
+    }
+
+    // Sparse basin tiles and the lake bed have long triangles. Even one such triangle
+    // can keep the box of a neighbouring ridge visible. Share the packed index streams
+    // across levels and retain only positions, without normals or material attributes.
+    private static final class TerrainPage {
+        final float[] xyz;
+        final ByteBuffer[] indices;
+
+        TerrainPage(SceneryMesh.Packed source) {
+            var vertices = source.vertices();
+            xyz = new float[3 * (vertices.limit() / SceneryMesh.VERTEX_BYTES)];
+            for (int i = 0, at = 0; i < xyz.length; i += 3, at += SceneryMesh.VERTEX_BYTES) {
+                xyz[i] = vertices.getFloat(at);
+                xyz[i + 1] = vertices.getFloat(at + 4);
+                xyz[i + 2] = vertices.getFloat(at + 8);
+            }
+            indices = new ByteBuffer[]{source.triangles(), source.distant(), source.coarse()};
+            for (int i = 0; i < indices.length; i++)
+                if (indices[i] != null) indices[i] = indices[i].duplicate().order(ByteOrder.nativeOrder());
+        }
+
+    }
+
+    private TerrainBatch[] batches;
+    private TerrainBatch gathering;
+
+    private int stream(boolean reflected, int layer) {
+        return (reflected ? 2 : 0) + (layer > 0 ? 1 : 0);
+    }
+
+    /** Gather the player or reflection selection once before drawing a layer. */
+    public void prepareTerrain(GraphicsDevice device, Camera camera, boolean reflected, float x, float z,
+                               int layer, float liveRadius, float focal) {
+        if (terrainPages == null || direct != null) return;
+        if (batches == null) batches = new TerrainBatch[4];
+        int slot = stream(reflected, layer);
+        if (batches[slot] == null) batches[slot] = new TerrainBatch();
+        gathering = batches[slot];
+        try {
+            gathering.begin();
+            drawLayer(null, camera, reflected, x, z, layer, liveRadius, focal);
+            gathering.upload(device);
+        } finally {
+            gathering = null;
+        }
+    }
+
+    /** Replay a prepared index stream. Non-indexed devices use the same selection on expanded pages. */
+    public void drawTerrain(RenderPass pass, Camera camera, boolean reflected, float x, float z,
+                            int layer, float liveRadius, float focal) {
+        if (terrainPages == null || direct != null) {
+            drawLayer(pass, camera, reflected, x, z, layer, liveRadius, focal);
+            return;
+        }
+        lastElements = batches[stream(reflected, layer)].draw(pass, pages, LEVELS);
+    }
+
+    private TerrainPage[] terrainPages;
+    private int[] vertexPlanes;
+    // Six bits each for the active planes and vertex result, the rest for the page stamp.
+    private static final int NEXT_PAGE = 1 << 12;
+    private int planeStamp;
+    private int sectionPlanes;
+
+    private int vertexMask(float[] xyz, int vertex) {
+        int saved = vertexPlanes[vertex];
+        // Include the tested planes in the tag since adjacent sections share vertices.
+        int tag = planeStamp | (sectionPlanes << 6);
+        if ((saved & ~FrustumCuller3D.ALL_PLANES) != tag) {
+            int i = vertex * 3;
+            saved = tag | view.outsidePlanes(xyz[i], clipReflection ? -xyz[i + 1] : xyz[i + 1], xyz[i + 2], .22, sectionPlanes);
+            vertexPlanes[vertex] = saved;
+        }
+        return saved & FrustumCuller3D.ALL_PLANES;
+    }
+
+    private boolean outsideTriangle(TerrainPage page, ByteBuffer indices, int i) {
+        int bits = vertexMask(page.xyz, Short.toUnsignedInt(indices.getShort(i * 2)));
+        if (bits == 0) return false;
+        bits &= vertexMask(page.xyz, Short.toUnsignedInt(indices.getShort(i * 2 + 2)));
+        return bits != 0 && (bits & vertexMask(page.xyz, Short.toUnsignedInt(indices.getShort(i * 2 + 4)))) != 0;
     }
 
     private static final int STRIDE = SceneryMesh.FLOATS * 3;
@@ -317,7 +409,16 @@ public final class SceneryCells implements Disposable {
 
     void subdivide(int divisions, int heightBands, boolean allLevels, OpeningBudget budget) {
         sectionLevels = allLevels && reduced != null ? (coarseErrors != null ? LEVELS : 2) : 1;
+        if (sectionLevels > 1) {
+            terrainPages = new TerrainPage[pending.length];
+            vertexPlanes = new int[PAGE_VERTICES];
+            for (int i = 0; i < pending.length; i++) {
+                budget.checkpoint();
+                terrainPages[i] = new TerrainPage(pending[i]);
+            }
+        }
         sections = new int[sectionLevels * cells.size() + 1];
+        cellPlanes = new byte[cells.size()];
         parts = new ArrayList<>();
         int[] bins = new int[4 * divisions * divisions * heightBands];
         int[] keys = new int[PAGE_VERTICES / 3];
@@ -412,6 +513,7 @@ public final class SceneryCells implements Disposable {
     void subdivideFoliage(OpeningBudget budget) {
         sectionLevels = 1;
         sections = new int[cells.size() + 1];
+        cellPlanes = new byte[cells.size()];
         parts = new ArrayList<>();
         for (int i = 0; i < cells.size(); i++) {
             budget.checkpoint();
@@ -537,15 +639,21 @@ public final class SceneryCells implements Disposable {
     private int drawVisible(RenderPass pass, int first, int last, int level, int binding,
                             boolean reflection, BitSet submittedTrees) {
         boolean countTrees = submittedTrees != null && treesByCell != null;
-        if (!testTerrain && !countTrees) return drawRange(pass, first, last, level, binding, null);
+        if (!testTerrain && !countTrees && blockers == 0) return drawRange(pass, first, last, level, binding, null);
         int begin = first;
         for (int i = first; i < last; i++) {
-            if (testTerrain && horizon.hidden(basin, cells.get(i).bounds, i, reflection)) {
+            var box = cells.get(i).bounds;
+            boolean hidden = testTerrain && horizon.hidden(basin, box, i, reflection);
+            if (!hidden && blockers != 0) {
+                int candidates = basin.structures.faces.intersectingOccluders(box, blockers);
+                hidden = candidates < 0;
+                if (terrainPages != null) sectionBlockers[i] = (byte)candidates;
+            }
+            if (hidden) {
                 if (begin < i) binding = drawRange(pass, begin, i, level, binding, submittedTrees);
                 begin = i + 1;
             } else if (countTrees) {
-                Cell cell = cells.get(i);
-                if (level != 0 || clipCamera == null || !crossesEye(reflection ? cell.reflected : cell.bounds))
+                if (level != 0 || clipCamera == null || cellPlanes[i] == 0)
                     submittedTrees.or(treesByCell[i]);
             }
         }
@@ -570,19 +678,48 @@ public final class SceneryCells implements Disposable {
             int limit = lod == null ? stop - base : lod.offset(last);
             int before = lastElements;
             if (clipCamera != null && level < sectionLevels) {
+                // Page-local indices can repeat in the next draw or after a change of lens.
+                if (terrainPages != null && (planeStamp += NEXT_PAGE) == 0) {
+                    java.util.Arrays.fill(vertexPlanes, 0);
+                    planeStamp = NEXT_PAGE;
+                }
                 for (int i = first; i < last && cells.get(i).start < stop; i++) {
-                    Cell cell = cells.get(i);
-                    if (!crossesEye(clipReflection ? cell.reflected : cell.bounds)) continue;
+                    int planes = cellPlanes[i];
+                    double hiddenBelow = testTerrain && mountainTiles ? horizon.height(i, clipReflection) : Double.NEGATIVE_INFINITY;
+                    int candidates = blockers != 0 && terrainPages != null ? sectionBlockers[i] : 0;
+                    if (planes == 0 && candidates == 0 && hiddenBelow <= cells.get(i).bounds.min().y()) continue;
                     int slot = i * sectionLevels + level;
                     for (int j = sections[slot]; j < sections[slot + 1]; j++) {
                         Section part = parts.get(j);
                         // A cell can span several pages. Section addresses are in
                         // the local index stream, prefixed by the page base.
                         if (part.start < base || part.start >= base + PAGE_VERTICES) continue;
+                        if (part.y1 < hiddenBelow) {
+                            binding = drawSpan(pass, index, level, lod, binding, start, part.start - base);
+                            start = part.end - base;
+                            continue;
+                        }
+                        if (planes == 0 && candidates == 0) continue;
                         sectionBounds.min().set(part.x0, clipReflection ? -part.y1 : part.y0, part.z0);
                         sectionBounds.max().set(part.x1, clipReflection ? -part.y0 : part.y1, part.z1);
-                        if (view.isVisible(sectionBounds, null) && !outsideEyeAxes(sectionBounds)) {
+                        if (candidates != 0 && basin.structures.faces.intersectingOccluders(sectionBounds, candidates) < 0) {
+                            binding = drawSpan(pass, index, level, lod, binding, start, part.start - base);
+                            start = part.end - base;
+                            continue;
+                        }
+                        if (planes == 0) continue;
+                        sectionPlanes = view.intersectingPlanes(sectionBounds, planes);
+                        if (sectionPlanes >= 0 && !outsideEyeAxes(sectionBounds)) {
                             if (submittedTrees != null && part.tree >= 0) submittedTrees.set(part.tree);
+                            if (terrainPages != null && sectionPlanes != 0) {
+                                var page = terrainPages[index];
+                                var indices = page.indices[level];
+                                for (int k = part.start - base; k < part.end - base; k += 3) {
+                                    if (!outsideTriangle(page, indices, k)) continue;
+                                    if (k > start) binding = drawSpan(pass, index, level, lod, binding, start, k);
+                                    start = k + 3;
+                                }
+                            }
                             continue;
                         }
                         binding = drawSpan(pass, index, level, lod, binding, start, part.start - base);
@@ -591,25 +728,13 @@ public final class SceneryCells implements Disposable {
                 }
             }
             binding = drawSpan(pass, index, level, lod, binding, start, limit);
-            if (pass instanceof TerrainInspection inspection && reduced != null && reduced[index].terrain != null)
+            if (gathering != null) gathering.original += (stop - begin) / 3;
+            else if (pass instanceof TerrainInspection inspection && reduced != null && reduced[index].terrain != null)
                 inspection.terrainRange((stop - begin) / 3, (lastElements - before) / 3);
             begin = stop;
             if (begin < end) while (cells.get(first).end <= begin) first++;
         }
         return binding;
-    }
-
-    // Only split ranges that can extend behind the eye. Keep distant draws batched
-    // and leave independent shadow casters alone.
-    private boolean crossesEye(BoundingBox box) {
-        var eye = clipCamera.position();
-        var d = clipCamera.direction();
-        var lo = box.min();
-        var hi = box.max();
-        double nearest = d.x() * ((d.x() < 0 ? hi.x() : lo.x()) - eye.x())
-                + d.y() * ((d.y() < 0 ? hi.y() : lo.y()) - eye.y())
-                + d.z() * ((d.z() < 0 ? hi.z() : lo.z()) - eye.z());
-        return nearest < 0;
     }
 
     // Frustum face tests alone can accept a wide roof above a downward-looking
@@ -629,7 +754,9 @@ public final class SceneryCells implements Disposable {
         int elements = limit - start;
         if (elements == 0) return bound;
         int binding = LEVELS * index + level;
-        if (direct != null) {
+        if (gathering != null) {
+            gathering.append(binding, terrainPages[index].indices[level], start, limit);
+        } else if (direct != null) {
             if (binding != bound) pass.setVertexBuffer(direct[binding]);
             if (pass instanceof TerrainInspection inspection) inspection.directTriangles(elements, start, level);
             else pass.draw(elements, 1, start, 0);
@@ -651,6 +778,11 @@ public final class SceneryCells implements Disposable {
     @Override
     public void dispose() {
         if (disposed) return;
+        if (batches != null) for (var batch : batches) if (batch != null) batch.dispose();
+        batches = null;
+        terrainPages = null;
+        vertexPlanes = null;
+        cellPlanes = null;
         if (direct != null) for (var buffer : direct) if (buffer != null) buffer.dispose();
         if (reduced != null) for (var lod : reduced) if (lod != null) lod.release();
         if (pages != null)
@@ -727,6 +859,8 @@ public final class SceneryCells implements Disposable {
         if (cells.isEmpty() || layer < 0 && liveRadius == 0) return;
         if (shadow) testTerrain = false;
         else updateView(camera);
+        blockers = shadow || basin == null || basin.structures == null ? 0 : basin.structures.mask(camera, reflection);
+        if (blockers != 0 && terrainPages != null && sectionBlockers == null) sectionBlockers = new byte[cells.size()];
         clipCamera = !shadow && sections != null ? camera : null;
         clipReflection = reflection;
         cornerSine = 1;
@@ -745,19 +879,31 @@ public final class SceneryCells implements Disposable {
         // The basin is stored in increasing world Z. Visit the nearer rows first so
         // the depth test can reject terrain behind them. Merge the same index spans
         // in either direction, keeping the triangle order inside each span intact.
-        boolean backward = nearRowsFirst && !shadow && camera.direction().z() < 0;
+        boolean backward = mountainTiles && !shadow && camera.direction().z() < 0;
         boolean radial = !shadow && range > 0;
         int step = backward ? -1 : 1;
         for (int j = backward ? strips.size() - 1 : 0; j >= 0 && j < strips.size(); j += step) {
             Cell strip = strips.get(j);
             if (radial && distant(strip.bounds, camera, reflection, range)) continue;
             if (layer < 0 && Backdrop.distant(strip.bounds, x, z, liveRadius)) continue;
-            if (!visible(strip, reflection, shadow, x, z, range) || volume != null && !volume.intersects(strip.bounds, x, z)) continue;
+            int active = FrustumCuller3D.ALL_PLANES;
+            if (clipCamera != null) {
+                if (reflection && strip.bounds.max().y() < -.015f) continue;
+                active = view.intersectingPlanes(reflection ? strip.reflected : strip.bounds, active);
+                if (active < 0) continue;
+            } else if (!visible(strip, reflection, shadow, x, z, range)) continue;
+            if (volume != null && !volume.intersects(strip.bounds, x, z)) continue;
             for (int i = backward ? strip.end - 1 : strip.start; i >= strip.start && i < strip.end; i += step) {
                 Cell cell = cells.get(i);
                 if (radial && distant(cell.bounds, camera, reflection, range)) continue;
                 if (layer != 0 && (liveRadius == 0 || Backdrop.distant(cell.bounds, x, z, liveRadius)) != (layer > 0)) continue;
-                if (!visible(cell, reflection, shadow, x, z, range) || volume != null && !volume.intersects(cell.bounds, x, z)) continue;
+                if (clipCamera != null) {
+                    if (reflection && cell.bounds.max().y() < -.015f) continue;
+                    int planes = view.intersectingPlanes(reflection ? cell.reflected : cell.bounds, active);
+                    if (planes < 0) continue;
+                    cellPlanes[i] = (byte) planes;
+                } else if (!visible(cell, reflection, shadow, x, z, range)) continue;
+                if (volume != null && !volume.intersects(cell.bounds, x, z)) continue;
                 int level = volume != null && reduced != null && volume.withinHalfTexel(errors[i]) ? 1 : 0;
                 if (useLod) {
                     var levels = distantCells[reflection ? 1 : 0];

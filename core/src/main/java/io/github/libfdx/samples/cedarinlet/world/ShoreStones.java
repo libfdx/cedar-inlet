@@ -2,7 +2,7 @@ package io.github.libfdx.samples.cedarinlet.world;
 
 import static io.github.libfdx.samples.cedarinlet.world.SceneryMesh.*;
 
-import io.github.libfdx.graphics.g3d.GlbGeometry;
+import io.github.libfdx.graphics.g3d.asset.GlbGeometry;
 
 /** Normalized photogrammetry meshes. Every placement retains the UVs of the scanned surface. */
 public final class ShoreStones {

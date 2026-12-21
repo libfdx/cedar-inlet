@@ -1,6 +1,6 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.graphics.g3d.DiffuseProbeGrid;
+import io.github.libfdx.graphics.g3d.lighting.DiffuseProbeGrid;
 import java.nio.ByteBuffer;
 
 import static io.github.libfdx.samples.cedarinlet.world.SceneryMesh.*;
@@ -33,6 +33,7 @@ public final class Warehouse {
     private static final int TOOLING = 108, LABEL = 109;
     private final float[] bounds;
     private final int fittings;
+    final StructureOcclusion occlusion = new StructureOcclusion();
 
     /** Load geometry for inspection or collision with unoccluded fittings. */
     public Warehouse(byte[] model, SceneryMesh mesh) {
@@ -117,6 +118,7 @@ public final class Warehouse {
             mesh.vertex(c, n, cu, cv, material, paint);
             if (paint < 0) {
                 Point d = readPoint(data, 4);
+                occlusion.surface(material, a, b, c, d, area);
                 mesh.vertex(b, n, bu, bv, material, paint);
                 mesh.vertex(d, n, du, dv, material, paint);
                 mesh.vertex(c, n, cu, cv, material, paint);

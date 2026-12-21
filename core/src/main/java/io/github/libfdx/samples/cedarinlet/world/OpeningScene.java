@@ -3,7 +3,7 @@ package io.github.libfdx.samples.cedarinlet.world;
 import io.github.libfdx.assets.AssetDescriptor;
 import io.github.libfdx.assets.AssetExecutor;
 import io.github.libfdx.assets.AssetManager;
-import io.github.libfdx.core.FdxFuture;
+import io.github.libfdx.core.concurrent.FdxFuture;
 import io.github.libfdx.samples.cedarinlet.sky.MistHabitat;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -109,6 +109,7 @@ public final class OpeningScene {
                 return;
             }
             forest = new ForestStands(lake, new FirLayout(data.remove(FirLayout.FILE)));
+            forest.basin.structures = freight.occlusion;
             stones = new ShoreStones(data.remove("terrain/shore-stones.glb"), data.remove("terrain/driftwood.glb"), forest);
             terrain(assembly);
             mist = MistHabitat.columns(lake);
@@ -148,10 +149,10 @@ public final class OpeningScene {
             case BUILDINGS -> result.subdivide(16, 4, false, mesh.budget);
             case FITTINGS, DOCK -> result.subdivide(6, 4, false, mesh.budget);
             case SEDGES, TRUNKS, NEEDLES -> result.subdivideFoliage(mesh.budget);
-            case GROUND -> result.subdivide(8, 3, false, mesh.budget);
+            case GROUND -> result.subdivide(8, 3, true, mesh.budget);
             case COVER -> result.subdivide(4, mesh.budget);
         }
-        result.nearRowsFirst = layer == Layer.MOUNTAINS;
+        if (layer == Layer.MOUNTAINS) result.mountainOcclusion();
         if (layer.ordinal() != published) throw new IllegalStateException("Unexpected opening layer " + layer);
         layers[layer.ordinal()] = result;
         published++;

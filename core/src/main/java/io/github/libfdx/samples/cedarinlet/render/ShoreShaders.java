@@ -2,9 +2,9 @@ package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.graphics.effects.DepthEffects;
 import io.github.libfdx.graphics.effects.VolumeIntegration;
-import io.github.libfdx.graphics.g3d.DiffuseProbeGrid;
-import io.github.libfdx.graphics.g3d.HeightMapping3D;
-import io.github.libfdx.graphics.g3d.PbrLighting;
+import io.github.libfdx.graphics.g3d.lighting.DiffuseProbeGrid;
+import io.github.libfdx.graphics.g3d.lighting.PbrLighting;
+import io.github.libfdx.graphics.g3d.material.HeightMapping3D;
 import io.github.libfdx.graphics.shader.ShaderBundleArchive;
 import io.github.libfdx.graphics.shader.target.ShaderTarget;
 import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;

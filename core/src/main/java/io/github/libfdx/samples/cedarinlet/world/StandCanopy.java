@@ -1,9 +1,9 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.Texture;
-import io.github.libfdx.graphics.TextureDescriptor;
-import io.github.libfdx.graphics.TextureFilter;
+import io.github.libfdx.graphics.texture.Texture;
+import io.github.libfdx.graphics.texture.TextureDescriptor;
+import io.github.libfdx.graphics.texture.TextureFilter;
 import java.nio.ByteBuffer;
 
 /** World-space sky visibility beneath the inlet's planted crowns, sampled every four metres. */

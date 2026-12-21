@@ -1,12 +1,20 @@
 package io.github.libfdx.samples.cedarinlet.sky;
 
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.graphics.*;
+import io.github.libfdx.graphics.GraphicsDevice;
+import io.github.libfdx.graphics.GraphicsFrame;
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.CaptureHistory3D;
-import io.github.libfdx.graphics.shader.reflection.ShaderParameterLayout;
+import io.github.libfdx.graphics.g3d.reflection.CaptureHistory3D;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.pipeline.RenderPipeline;
 import io.github.libfdx.graphics.shader.reflection.ShaderParameterHandle;
+import io.github.libfdx.graphics.shader.reflection.ShaderParameterLayout;
 import io.github.libfdx.graphics.shader.runtime.ShaderParameterBlock;
+import io.github.libfdx.graphics.target.OffscreenTarget;
+import io.github.libfdx.graphics.texture.Texture;
+import io.github.libfdx.graphics.texture.TextureFilter;
+import io.github.libfdx.graphics.texture.TextureFormat;
+import io.github.libfdx.graphics.texture.TextureOrigin;
 
 /**
  * Integrates the main and reflected cloud views and maintains a lower-frequency lighting environment.
@@ -16,6 +24,7 @@ public final class CloudSky implements Disposable {
     public static final float OVERSCAN = 1.16f;
     // Matches the physical transform in cloud-volume.wgsl and the offline lighting bake.
     public static final float AFTERNOON_HEIGHT = .81f;
+    private static final float BASE = 940, RANGE = 18000;
     private OffscreenTarget map, nextMap, segments;
     private final View[] views = {new View(), new View()};
     private final Camera chartCamera = new Camera();
@@ -111,6 +120,15 @@ public final class CloudSky implements Disposable {
         }
     }
 
+    // Rays before normalization have length >= 1. Bounding the vertical component
+    // at all four guard-band corners also handles roll and a reflected eye.
+    static boolean reachesLayer(float eye, float forwardY, float rightY, float upY, float top) {
+        float spread = Math.abs(rightY) + Math.abs(upY);
+        if (eye < BASE) return forwardY + spread >= (BASE - eye) / RANGE - .00001f;
+        if (eye > top) return -forwardY + spread >= (eye - top) / RANGE - .00001f;
+        return true;
+    }
+
     // Each of the eight tiles integrates a disjoint segment along the same rays.
     // Accumulate them once at cloud resolution so even a bank over the whole
     // landscape costs just one read per surface behind it.
@@ -126,8 +144,13 @@ public final class CloudSky implements Disposable {
         // Offset the two expensive integrations so a steady view and its reflection
         // do not both ray march on the same frame. Fast camera changes refresh immediately.
         float signedHeight = reflected ? -eye.y() : eye.y();
-        float top = 940 + 1150 * (morning ? 1 : AFTERNOON_HEIGHT);
-        float separation = Math.max(0, Math.max(940 - signedHeight, signedHeight - top));
+        float top = BASE + 1150 * (morning ? 1 : AFTERNOON_HEIGHT);
+        camera.inverseViewMatrix().copyValues(basis, 0);
+        // Both the trace and prefix passes can be omitted. The surface shader uses
+        // the same layer interval before sampling, so it cannot read the old chart.
+        if (!reachesLayer(signedHeight, -sign*basis[9], sx*OVERSCAN*basis[1], sy*OVERSCAN*basis[5], top))
+            return false;
+        float separation = Math.max(0, Math.max(BASE - signedHeight, signedHeight - top));
         double interval = separation < 120 ? .08 : .12;
         // Reprojection follows wind and camera translation. On the coarser Performance
         // grid allow up to one extra texel of travel at the nearest cloud boundary.
@@ -148,7 +171,6 @@ public final class CloudSky implements Disposable {
                 && Math.abs(eye.x()-history.eyeX()) + Math.abs(eye.y()-history.eyeY()) + Math.abs(eye.z()-history.eyeZ()) < travel
                 && history.coversViewport(camera, 1 + .01 * width, 1 + .01 * height)) return false;
         history.invalidate();
-        camera.inverseViewMatrix().copyValues(basis, 0);
         sy *= OVERSCAN;
         sx *= OVERSCAN;
         parameters.setFloat4(right, basis[0]*sx, sign*basis[1]*sx, basis[2]*sx, width);
@@ -165,7 +187,8 @@ public final class CloudSky implements Disposable {
         // scratch image for the smaller view without resizing it twice per frame.
         if (!reflected || segments.width() < w || segments.height() < h) segments.resize(w, h);
         renderChart(frame, segments, density, 0, w, h);
-        parameters.setFloat4(source, 0, target.origin() == TextureOrigin.BOTTOM_LEFT ? 1 : -1, 2, 0);
+        parameters.setFloat4(source, environmentRotation(morning),
+                target.origin() == TextureOrigin.BOTTOM_LEFT ? 1 : -1, 2, 0);
         renderChart(frame, target, segments.color(), atlasRow, w, h);
 
         // Publish only after both passes succeed. Include roll and the reflected eye even

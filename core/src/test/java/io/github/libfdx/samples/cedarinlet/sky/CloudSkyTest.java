@@ -32,6 +32,19 @@ class CloudSkyTest {
         for (int i = 0; i < 64; i++) checkWrap(atlas, i % 30 * 66, 1548 + i / 30 * 66, 64);
     }
 
+    @Test
+    void missedVolumesSkipBothPassesWithoutDroppingRolledOrReflectedViews() {
+        float top = 940 + 1150 * CloudSky.AFTERNOON_HEIGHT;
+        assertFalse(CloudSky.reachesLayer(3, -.85f, .02f, .4f, top));
+        assertFalse(CloudSky.reachesLayer(3, -.38f, 0, .4f, top));
+        assertTrue(CloudSky.reachesLayer(3, -.38f, -.2f, .4f, top));
+        assertTrue(CloudSky.reachesLayer(-3, .85f, .02f, -.4f, top));
+        assertTrue(CloudSky.reachesLayer(1000, -1, 0, 0, top));
+        assertFalse(CloudSky.reachesLayer(2400, .9f, -.1f, .3f, top));
+        assertTrue(CloudSky.reachesLayer(2400, -.9f, -.1f, .3f, top));
+        assertTrue(CloudSky.reachesLayer(937, 3f / 18000, 0, 0, top));
+    }
+
     private static BufferedImage volume() throws IOException {
         try (var data = CloudSkyTest.class.getResourceAsStream("/sky/cloud-density.png")) {
             return ImageIO.read(Objects.requireNonNull(data));

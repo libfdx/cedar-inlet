@@ -1,14 +1,22 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.graphics.*;
+import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.CaptureHistory3D;
+import io.github.libfdx.graphics.g3d.reflection.CaptureHistory3D;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.pipeline.RenderPipeline;
+import io.github.libfdx.graphics.pipeline.RenderPipelineDescriptor;
+import io.github.libfdx.graphics.pipeline.state.ColorTargetState;
 import io.github.libfdx.graphics.shader.ShaderModule;
 import io.github.libfdx.graphics.shader.ShaderModuleDescriptor;
 import io.github.libfdx.graphics.shader.reflection.ShaderParameterHandle;
 import io.github.libfdx.graphics.shader.runtime.ShaderParameterBlock;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.target.OffscreenTarget;
+import io.github.libfdx.graphics.texture.TextureFilter;
+import io.github.libfdx.graphics.texture.TextureFormat;
+import io.github.libfdx.graphics.texture.TextureOrigin;
+import io.github.libfdx.math.spatial.BoundingBox;
 
 /** Caches radiance and radial depth for the stationary shore and distant basin at the selected quality. */
 public final class Backdrop implements Disposable {
@@ -73,7 +81,8 @@ public final class Backdrop implements Disposable {
         return turning || dx*dx + dy*dy + dz*dz > limit*limit;
     }
 
-    private static float travelLimit(int height, boolean local) {
+    /** Maximum change of eye position for which the cached shore may be sampled. */
+    public static float travelLimit(int height, boolean local) {
         return local ? .00001f : TRAVEL_PIXEL_METRES / height;
     }
 
@@ -93,10 +102,11 @@ public final class Backdrop implements Disposable {
     }
 
     public boolean refresh(Camera camera, OffscreenTarget output, float scale, float focal, double time, boolean morning,
-            double strike, boolean local, boolean reflection, boolean cloudUpdated, long frame, int minimumFrames) {
+            double strike, boolean local, boolean reflection, boolean cloudUpdated, long frame, int minimumFrames, boolean singleFrame) {
         double phase = reflection ? MIN_REFRESH_SECONDS : 0;
         int height = Math.max(1, Math.round(output.height() * scale));
-        boolean resized = resize(output, scale, height, local, reflection);
+        // A pass that expires this frame never reprojects into the guard pixels.
+        boolean resized = resize(output, scale, height, local || singleFrame, reflection);
         var eye = camera.position();
         var dir = camera.direction();
         float dx = eye.x()-x, dy = eye.y()-y, dz = eye.z()-z;
@@ -146,19 +156,19 @@ public final class Backdrop implements Disposable {
         if (!local && captured == other.captured) staggerTravel = true;
     }
 
-    private boolean resize(OffscreenTarget output, float scale, int height, boolean local, boolean reflection) {
+    private boolean resize(OffscreenTarget output, float scale, int height, boolean exact, boolean reflection) {
         int width = Math.max(1, Math.round(output.width() * scale));
         // A yaw uses up the horizontal guard fastest. Keep the same texel density
         // in the middle and capture enough at both sides for several moving views.
-        guardX = local ? 0 : Math.max(4, width / (reflection ? 22 : 10));
-        guardY = local ? 0 : Math.max(4, height / (reflection ? 22 : 16));
+        guardX = exact ? 0 : Math.max(4, width / (reflection ? 22 : 10));
+        guardY = exact ? 0 : Math.max(4, height / (reflection ? 22 : 16));
         return image.resize(width + 2 * guardX, height + 2 * guardY);
     }
 
     /** Reproject the frozen bank batches from the detached lens. Never publish this as player history. */
     public Camera beginInspection(Camera observer, OffscreenTarget output, float scale) {
         invalidate();
-        resize(output, scale, Math.max(1, Math.round(output.height() * scale)), local, false);
+        resize(output, scale, Math.max(1, Math.round(output.height() * scale)), true, false);
         var capture = beginCapture(observer);
         capture.combined().copyValues(projection, 0);
         var eye = observer.position();

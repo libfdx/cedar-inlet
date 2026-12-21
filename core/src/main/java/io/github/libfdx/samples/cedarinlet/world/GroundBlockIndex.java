@@ -1,8 +1,8 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
-import io.github.libfdx.graphics.g3d.InstanceRangeIndex;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
+import io.github.libfdx.graphics.g3d.culling.InstanceRangeIndex;
+import io.github.libfdx.math.spatial.BoundingBox;
 
 /** Eight-by-eight sectors in the ground catalogue, with separate eye and mirror terrain tests. */
 final class GroundBlockIndex {

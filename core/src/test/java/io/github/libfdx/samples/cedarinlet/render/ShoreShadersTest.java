@@ -1,8 +1,8 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.graphics.GraphicsLimits;
-import io.github.libfdx.graphics.RenderPipelineDescriptor;
-import io.github.libfdx.graphics.g3d.ImageBasedLightingData;
+import io.github.libfdx.graphics.g3d.lighting.ImageBasedLightingData;
+import io.github.libfdx.graphics.pipeline.RenderPipelineDescriptor;
 import io.github.libfdx.graphics.shader.ShaderBundleArchive;
 import io.github.libfdx.graphics.shader.ShaderModuleDescriptor;
 import io.github.libfdx.graphics.shader.ShaderStage;

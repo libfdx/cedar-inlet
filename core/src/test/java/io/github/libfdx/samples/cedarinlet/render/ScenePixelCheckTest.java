@@ -1,6 +1,6 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
-import io.github.libfdx.graphics.TextureOrigin;
+import io.github.libfdx.graphics.texture.TextureOrigin;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;

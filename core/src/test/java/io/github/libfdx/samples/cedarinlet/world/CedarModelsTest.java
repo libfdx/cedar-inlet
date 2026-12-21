@@ -1,6 +1,6 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.graphics.g3d.GlbGeometry;
+import io.github.libfdx.graphics.g3d.asset.GlbGeometry;
 import java.io.IOException;
 import org.junit.jupiter.api.Test;
 

@@ -1,5 +1,38 @@
 package io.github.libfdx.samples.cedarinlet;
 
+import io.github.libfdx.graphics.GraphicsDevice;
+import io.github.libfdx.graphics.GraphicsFeature;
+import io.github.libfdx.graphics.GraphicsFrame;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.pass.LoadOp;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.pass.RenderPassDescriptor;
+import io.github.libfdx.graphics.pass.StoreOp;
+import io.github.libfdx.graphics.pipeline.RenderPipeline;
+import io.github.libfdx.graphics.pipeline.RenderPipelineDescriptor;
+import io.github.libfdx.graphics.pipeline.RenderTargetLayout;
+import io.github.libfdx.graphics.pipeline.state.BlendComponent;
+import io.github.libfdx.graphics.pipeline.state.BlendState;
+import io.github.libfdx.graphics.pipeline.state.ColorTargetState;
+import io.github.libfdx.graphics.pipeline.state.ColorWriteMask;
+import io.github.libfdx.graphics.pipeline.state.CompareFunction;
+import io.github.libfdx.graphics.pipeline.state.CullMode;
+import io.github.libfdx.graphics.pipeline.state.DepthStencilState;
+import io.github.libfdx.graphics.pipeline.state.FrontFace;
+import io.github.libfdx.graphics.pipeline.state.PrimitiveState;
+import io.github.libfdx.graphics.pipeline.state.PrimitiveTopology;
+import io.github.libfdx.graphics.target.OffscreenTarget;
+import io.github.libfdx.graphics.target.RenderPassColorAttachment;
+import io.github.libfdx.graphics.target.RenderPassDepthStencilAttachment;
+import io.github.libfdx.graphics.texture.Texture;
+import io.github.libfdx.graphics.texture.TextureDescriptor;
+import io.github.libfdx.graphics.texture.TextureFilter;
+import io.github.libfdx.graphics.texture.TextureFormat;
+import io.github.libfdx.graphics.texture.TextureMipGenerator;
+import io.github.libfdx.graphics.texture.TextureMipmapFilter;
+import io.github.libfdx.graphics.texture.TextureMipmaps;
+import io.github.libfdx.graphics.texture.TextureOrigin;
+import io.github.libfdx.graphics.texture.TextureWrap;
 import io.github.libfdx.samples.cedarinlet.boating.BeachSurf;
 import io.github.libfdx.samples.cedarinlet.boating.Canoe;
 import io.github.libfdx.samples.cedarinlet.boating.CanoeWake;
@@ -11,13 +44,13 @@ import io.github.libfdx.samples.cedarinlet.boating.WaterContacts;
 import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.render.Backdrop;
 import io.github.libfdx.samples.cedarinlet.render.LakeSurface;
+import io.github.libfdx.samples.cedarinlet.render.PlayerDraws;
 import io.github.libfdx.samples.cedarinlet.render.ReflectionBudget;
-import io.github.libfdx.samples.cedarinlet.render.ShoreShaders;
 import io.github.libfdx.samples.cedarinlet.render.SceneBudget;
 import io.github.libfdx.samples.cedarinlet.render.ScenePixelCheck;
 import io.github.libfdx.samples.cedarinlet.render.ScenePixelMonitor;
+import io.github.libfdx.samples.cedarinlet.render.ShoreShaders;
 import io.github.libfdx.samples.cedarinlet.render.Wireframe;
-import io.github.libfdx.samples.cedarinlet.render.PlayerDraws;
 import io.github.libfdx.samples.cedarinlet.sky.CloudSky;
 import io.github.libfdx.samples.cedarinlet.sky.MistHabitat;
 import io.github.libfdx.samples.cedarinlet.ui.GraphicsSettings;
@@ -39,6 +72,18 @@ import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import io.github.libfdx.samples.cedarinlet.world.ShoreWalk;
 import io.github.libfdx.samples.cedarinlet.world.VegetationWind;
 import io.github.libfdx.samples.cedarinlet.world.Warehouse;
+import io.github.libfdx.ui.Ui;
+import io.github.libfdx.ui.UiHoldState;
+import io.github.libfdx.ui.UiJoystickState;
+import io.github.libfdx.ui.UiRoot;
+import io.github.libfdx.ui.UiScope;
+import io.github.libfdx.ui.UiToolkit;
+import io.github.libfdx.ui.style.UiColor;
+import io.github.libfdx.ui.style.UiDrawable;
+import io.github.libfdx.ui.style.UiStyle;
+import io.github.libfdx.ui.style.UiTextStyle;
+import io.github.libfdx.ui.text.UiFonts;
+import io.github.libfdx.ui.text.UiTextAlign;
 
 import static io.github.libfdx.samples.cedarinlet.ui.GraphicsSettings.Feature.*;
 import static io.github.libfdx.samples.cedarinlet.world.SceneryMesh.*;
@@ -47,36 +92,35 @@ import io.github.libfdx.Fdx;
 import io.github.libfdx.application.ApplicationAdapter;
 import io.github.libfdx.assets.AssetDescriptor;
 import io.github.libfdx.assets.AssetExecutor;
-import io.github.libfdx.assets.loaders.BinaryAssetLoader;
 import io.github.libfdx.assets.DefaultAssetManager;
-import io.github.libfdx.assets.loaders.ImageAssetLoader;
-import io.github.libfdx.assets.loaders.ImageData;
+import io.github.libfdx.assets.loaders.BinaryAssetLoader;
+import io.github.libfdx.assets.loaders.image.ImageAssetLoader;
+import io.github.libfdx.assets.loaders.image.ImageData;
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.core.FdxFuture;
-import io.github.libfdx.graphics.*;
-import io.github.libfdx.graphics.g3d.CaptureHistory3D;
-import io.github.libfdx.graphics.g3d.PlanarReflection3D;
-import io.github.libfdx.graphics.g3d.ShadowTileCache3D;
-import io.github.libfdx.graphics.g3d.environment.WindField;
-import io.github.libfdx.graphics.shader.ShaderBundleArchive;
+import io.github.libfdx.core.concurrent.FdxFuture;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
-import io.github.libfdx.graphics.camera.ExtendViewport;
-import io.github.libfdx.graphics.camera.ScreenViewport;
-import io.github.libfdx.graphics.camera.Viewport;
 import io.github.libfdx.graphics.camera.controller.CameraInputBindings3D;
 import io.github.libfdx.graphics.camera.controller.FreeCameraController3D;
 import io.github.libfdx.graphics.camera.controller.OrbitCameraController3D;
+import io.github.libfdx.graphics.camera.viewport.ExtendViewport;
+import io.github.libfdx.graphics.camera.viewport.ScreenViewport;
+import io.github.libfdx.graphics.camera.viewport.Viewport;
 import io.github.libfdx.graphics.effects.ColorEncoding;
 import io.github.libfdx.graphics.effects.EffectQuality;
 import io.github.libfdx.graphics.effects.PostProcessor;
 import io.github.libfdx.graphics.g2d.TextureRegion;
-import io.github.libfdx.graphics.g3d.ImageBasedLighting3D;
-import io.github.libfdx.graphics.g3d.ImageBasedLightingData;
+import io.github.libfdx.graphics.g3d.environment.WindField;
+import io.github.libfdx.graphics.g3d.lighting.ImageBasedLighting3D;
+import io.github.libfdx.graphics.g3d.lighting.ImageBasedLightingData;
+import io.github.libfdx.graphics.g3d.reflection.CaptureHistory3D;
+import io.github.libfdx.graphics.g3d.reflection.PlanarReflection3D;
+import io.github.libfdx.graphics.g3d.shadow.ShadowTileCache3D;
+import io.github.libfdx.graphics.shader.ShaderBundleArchive;
 import io.github.libfdx.graphics.shader.ShaderModule;
-import io.github.libfdx.graphics.shader.reflection.ShaderParameterLayout;
 import io.github.libfdx.graphics.shader.ShaderModuleDescriptor;
 import io.github.libfdx.graphics.shader.reflection.ShaderParameterHandle;
+import io.github.libfdx.graphics.shader.reflection.ShaderParameterLayout;
 import io.github.libfdx.graphics.shader.runtime.ShaderParameterBlock;
 import io.github.libfdx.graphics.shader.runtime.ShaderPassId;
 import io.github.libfdx.graphics.shader.runtime.ShaderPipelineException;
@@ -87,13 +131,12 @@ import io.github.libfdx.graphics.shader.runtime.ShaderPreparedResult;
 import io.github.libfdx.input.InputAdapter;
 import io.github.libfdx.input.InputRouter;
 import io.github.libfdx.input.Key;
-import io.github.libfdx.input.KeyEvent;
 import io.github.libfdx.input.MouseButton;
-import io.github.libfdx.input.PointerEvent;
-import io.github.libfdx.input.TouchEvent;
+import io.github.libfdx.input.event.KeyEvent;
+import io.github.libfdx.input.event.PointerEvent;
+import io.github.libfdx.input.event.TouchEvent;
 import io.github.libfdx.math.ClipDepthRange;
 import io.github.libfdx.math.Vector3;
-import io.github.libfdx.ui.*;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -2687,8 +2730,10 @@ public final class CedarInletApplication extends ApplicationAdapter {
                 ? Math.min(.45f, Math.min(800f / sceneWidth, 450f / sceneHeight))
                 : Math.min(.65f, Math.min(1280f / sceneWidth, 720f / sceneHeight));
         if (outsideVisible && on(MOUNTAINS)) forest.basin.update(camera.position().x(), camera.position().y(), camera.position().z());
+        forest.basin.prepareStructures(camera, on(BUILDINGS) && !wireActive,
+                Backdrop.travelLimit(Math.max(1, Math.round(sceneHeight * bankScale)), localOrbit()));
         lakeInView = outsideVisible && on(LAKE) && waterMesh.prepare(device, camera, economical,
-                on(MOUNTAINS) ? forest.basin : null);
+                on(MOUNTAINS) || forest.basin.hasOccluders() ? forest.basin : null);
         blendShore = lakeInView && on(MOUNTAINS) && on(BED) && !underwater && waterMesh.nearBank()
                 && (on(LAND) || BeachSurf.nearSand(observer.x(), observer.y(), observer.z()));
         lakeMirror = underwater || !on(MIRROR) ? 0 : economical ? ReflectionBudget.lakeWeight(observer.y(), camera.direction().y()) : 1;
@@ -2707,8 +2752,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
         // Keep the same foliage batches when crossing the travel limit, and draw
         // both layers together on frames that would immediately lose their cache.
         boolean cacheScenery = !wireActive && canCache && (bankScale < 1 || !mainBank.movingBeyondCapture(camera, radiance.height(), localOrbit()));
-        boolean mainForestUpdated = outsideVisible && forest.prepareView(device, camera, false, focalPixels, branchScale, false,
-                canCache ? Backdrop.liveCanopyRadius(focalPixels, Math.max(1, Math.round(radiance.height() * bankScale))) : 0, mainBank, underwater);
+        boolean mainForestUpdated = outsideVisible && forest.prepareView(camera, false, focalPixels, branchScale, false,
+                canCache ? Backdrop.liveCanopyRadius(focalPixels, Math.max(1, Math.round(radiance.height() * bankScale))) : 0, mainBank, underwater, cacheScenery);
         // On a stationary phone the shore and the lake can each cost an entire frame.
         // At normal rates preserve the lighting intervals. When even the shorter shore
         // interval expires in one frame, alternate the two updates at their full resolutions.
@@ -2755,11 +2800,11 @@ public final class CedarInletApplication extends ApplicationAdapter {
                 reflectionScale = nextMirrorScale;
                 camera.combined().copyValues(matrix, 0);
                 focalPixels *= MIRROR_SCALE * mirror.height() / radiance.height();
-                forest.prepareView(device, camera, true, focalPixels, branchScale, mainForestUpdated,
-                        canCache ? Backdrop.liveCanopyRadius(focalPixels, Math.max(1, Math.round(mirror.height() * bankScale))) : 0,
-                        mirrorBank, false);
                 boolean cacheMirror = cacheScenery && (bankScale < 1
                         || !mirrorBank.movingBeyondCapture(camera, mirror.height(), localOrbit()));
+                forest.prepareView(camera, true, focalPixels, branchScale, mainForestUpdated,
+                        canCache ? Backdrop.liveCanopyRadius(focalPixels, Math.max(1, Math.round(mirror.height() * bankScale))) : 0,
+                        mirrorBank, false, cacheMirror);
                 prepareBackdrop(frame, mirror, REFLECTION, cacheMirror, bankFrames);
                 drawView(frame, mirror, REFLECTION, cacheMirror);
                 mirrorHistory.publish(source, camera, mirror.width(), mirror.height(), mirror.origin(), mirror.revision(),
@@ -3193,7 +3238,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
     }
 
     private boolean prepareCloudView(GraphicsFrame frame, Camera lens, int mode) {
-        return on(SKY) && on(CLOUDS) && skyCoverage > 0
+        return on(SKY) && on(CLOUDS) && skyCoverage > 0 && (mode != MAIN || !forest.basin.skyBlocked())
                 && clouds.updateView(frame, lens, cloudDensity, mode == REFLECTION,
                 morning, on(SUN), elapsed, aerialPerspective,
                 mode == MAIN ? cloudWidth : reflectedCloudSize(cloudWidth),
@@ -3213,13 +3258,15 @@ public final class CedarInletApplication extends ApplicationAdapter {
             if (cloudEye > 820) bank.invalidate();
         }
         if (cacheScenery && bank.refresh(camera, target, bankScale, focalPixels, elapsed, morning, lastStrike,
-                        localOrbit(), mode == REFLECTION, cloudUpdate, sceneFrame, minimumFrames)) {
+                        localOrbit(), mode == REFLECTION, cloudUpdate, sceneFrame, minimumFrames, captureSelection && mode == MAIN)) {
             Camera source = camera;
             camera = bank.beginCapture(source);
             try {
+                forest.prepareBank(camera, mode == REFLECTION, bank.local);
                 camera.combined().copyValues(matrix, 0);
                 drawingBank = true;
                 cacheBank = true;
+                prepareBasin(mode == REFLECTION, 1, bank);
                 // The cached radial distance lives in color alpha. Hardware depth is pass-local.
                 if (mode == MAIN && recordOnly()) {
                     draw(playerDraws.record(PlayerDraws.Stage.BANK, identity), mode);
@@ -3257,6 +3304,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
         cacheBank = cacheScenery;
         try {
             RenderPass pass;
+            if (!enclosed && !(cabinScissor && cabinView.empty()))
+                prepareBasin(reflected, cacheScenery ? -1 : 0, reflected ? mirrorBank : mainBank);
             if (!reflected && recordOnly()) {
                 pass = playerDraws.record(PlayerDraws.Stage.SCENE, identity);
             } else {
@@ -3334,9 +3383,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
 
     // The observer borrows the player's buffers and maps until the next player update.
     private Texture replayPlayer(GraphicsFrame frame, Camera view) {
-        // The inset already contains the player sky. Its directional chart cannot cover
-        // rays behind the player, so refresh the main chart for the observer before replay.
-        prepareCloudView(frame, view, MAIN);
+        // The inset owns the player's clouds. Keep its chart intact and expose the
+        // selected geometry to the observer, including from above the cloud deck.
         boolean bank = playerDraws.captured(PlayerDraws.Stage.BANK);
         if (bank) {
             inspectionLens(mainBank.beginInspection(view, radiance, bankScale), true);
@@ -3979,6 +4027,21 @@ public final class CedarInletApplication extends ApplicationAdapter {
         return pipelines[index == REFLECTION ? MAIN : index == OVERHEAD ? SUN_SHADOW : index];
     }
 
+    private void prepareBasin(boolean reflected, int layer, Backdrop bank) {
+        if (layer > 0) {
+            // Keep nearby surfaces on the same raster grid as their foliage and pilings.
+            float radius = Math.max(18, forest.liveCanopyRadius(reflected));
+            bank.liveGroundRadius = bank.local || groundClearance > radius ? 0 : radius;
+        }
+        if (wireActive) return;
+        var device = fdx.graphics().main().device();
+        float focal = sceneryFocal(reflected);
+        if (on(MOUNTAINS))
+            mountains.prepareTerrain(device, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, focal);
+        if (on(LAND))
+            shoreGround.prepareTerrain(device, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, focal);
+    }
+
     private void drawBankDepth(RenderPass pass, boolean reflected, int layer, Backdrop bank) {
         // Depth and color must use identical capture coordinates, visibility and mesh LOD.
         pass.setPipeline(pipelines[BANK_DEPTH]);
@@ -3986,8 +4049,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
         float focal = sceneryFocal(reflected);
         float radius = bank.liveGroundRadius;
         if (on(BUILDINGS)) buildingsAndDock.drawLayer(pass, camera, reflected, bank.x, bank.z, layer, radius, focal);
-        if (on(LAND)) shoreGround.drawLayer(pass, camera, reflected, bank.x, bank.z, layer, radius, focal);
-        if (on(MOUNTAINS)) mountains.drawLayer(pass, camera, reflected, bank.x, bank.z, layer, radius, focal);
+        if (on(LAND)) shoreGround.drawTerrain(pass, camera, reflected, bank.x, bank.z, layer, radius, focal);
+        if (on(MOUNTAINS)) mountains.drawTerrain(pass, camera, reflected, bank.x, bank.z, layer, radius, focal);
     }
 
     private void drawShore(RenderPass pass, int mode, int layer, Backdrop bank, boolean specialized) {
@@ -3997,7 +4060,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
         boolean wet = mode == MAIN && !drawingBank && immersion > 0;
         if (wet) pass.setTextureBinding(1, 8, shoreDeposits);
         if (snowCover > 0) pass.setTextureBinding(1, 12, shoreDeposits);
-        shoreGround.drawLayer(pass, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, sceneryFocal(reflected));
+        if (wireActive) shoreGround.drawLayer(pass, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, sceneryFocal(reflected));
+        else shoreGround.drawTerrain(pass, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, sceneryFocal(reflected));
         if (!specialized) {
             if (wet) pass.setTextureBinding(1, 8, materials[4]);
             if (snowCover > 0) pass.setTextureBinding(1, 12, materials[6]);
@@ -4007,7 +4071,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
     private void drawBasin(RenderPass pass, int mode, int layer, Backdrop bank, int pipeline) {
         boolean reflected = mode == REFLECTION;
         bind(pass, mode, pipeline, false, true);
-        mountains.drawLayer(pass, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, sceneryFocal(reflected));
+        if (wireActive) mountains.drawLayer(pass, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, sceneryFocal(reflected));
+        else mountains.drawTerrain(pass, camera, reflected, bank.x, bank.z, layer, bank.liveGroundRadius, sceneryFocal(reflected));
     }
 
     private void drawLowPlants(RenderPass pass, boolean reflected, int layer) {
@@ -4330,14 +4395,6 @@ public final class CedarInletApplication extends ApplicationAdapter {
             int layer = cacheBank ? (drawingBank ? 1 : -1) : 0;
             var firDraws = mode == MAIN && check == null ? treeDebug.layer(drawingBank) : null;
             float treeRadius = forest.liveCanopyRadius(reflected);
-            // Keep nearby opaque surfaces in the same view as their foliage, rocks and
-            // pilings. Reprojecting only the ground or cabin makes occlusion edges swim.
-            if (drawingBank) {
-                float radius = Math.max(18, treeRadius);
-                // When even the closest ground is distant, keep the whole mesh on
-                // one raster grid. Splitting it across resolutions opens pixel cracks.
-                bank.liveGroundRadius = bank.local || groundClearance > radius ? 0 : radius;
-            }
             float liveRadius = bank.liveGroundRadius;
             boolean specialized = !survey && !wireActive && activeRelief != GraphicsSettings.Relief.PARALLAX;
             // A quick turn can force the entire shore into the main pass. Use the same
@@ -4389,9 +4446,10 @@ public final class CedarInletApplication extends ApplicationAdapter {
             // The color pass writes depth too. Only displace the mesh twice when
             // early depth can reject terrain or tree fragments before shading.
             // At the surface both sides of a ripple may contribute to one pixel.
-            if (lakeSurface && pipelines[WATER_DEPTH] != null && !wireActive && immersion == 0
+            boolean primeWater = lakeSurface && pipelines[WATER_DEPTH] != null && !wireActive && immersion == 0
                     && (on(LAND) || on(MOUNTAINS) || on(TREES))
-                    && check != ScenePixelCheck.View.WATER_DEPTH) {
+                    && check != ScenePixelCheck.View.WATER_DEPTH;
+            if (primeWater) {
                 if (checkPixels) checkWaterDepth = true;
                 pass.setPipeline(pipelines[WATER_DEPTH]);
                 pass.setParameterBlock(0, 0, parameters);
@@ -4448,7 +4506,9 @@ public final class CedarInletApplication extends ApplicationAdapter {
             // Resolve the last centimetres of wash over the actual shore.
             // Keep early depth rejection inland and over the open lake.
             boolean crossing = lakeSurface && immersion > 0 && !underwater;
-            boolean waterLast = nearY >= 16 || blendShore || crossing;
+            // With lake depth in place the basin can reject submerged terrain
+            // and cover hidden water before its reflection and light are shaded.
+            boolean waterLast = primeWater || nearY >= 16 || blendShore || crossing;
             if (lakeSurface && !primeBank && !waterLast) drawWater(pass);
             if (!survey && on(MOUNTAINS) && !primeBank) {
                 drawBasin(pass, mode, layer, bank, specialized ? BASIN_PIPELINE : gpuPipeline);
@@ -4493,7 +4553,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
                 if (check != ScenePixelCheck.View.NEEDLES) forest.drawNeedles(pass, reflected, layer);
                 if (check != ScenePixelCheck.View.CARDS) {
                     bindFoliage(pass, CARD_PIPELINE);
-                    forest.drawCards(pass, camera, reflected, layer, firDraws);
+                    forest.drawCards(pass, reflected, layer, firDraws);
                 }
             }
             if (!survey && on(LAND) && !latePlants) drawLowPlants(pass, reflected, layer);

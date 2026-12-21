@@ -1,7 +1,7 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
 import io.github.libfdx.graphics.water.RippleGrid;
-import io.github.libfdx.math.GridOccupancy2D;
+import io.github.libfdx.math.spatial.GridOccupancy2D;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;

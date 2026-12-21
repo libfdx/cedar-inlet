@@ -1,7 +1,7 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.math.BoundingBox;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 

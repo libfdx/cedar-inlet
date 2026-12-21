@@ -1,15 +1,15 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.RenderPass;
-import io.github.libfdx.graphics.VertexAttribute;
-import io.github.libfdx.graphics.VertexFormat;
-import io.github.libfdx.graphics.VertexLayout;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.GlbGeometry;
+import io.github.libfdx.graphics.g3d.asset.GlbGeometry;
 import io.github.libfdx.graphics.g3d.lod.InstanceLodView;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.vertex.VertexAttribute;
+import io.github.libfdx.graphics.vertex.VertexFormat;
+import io.github.libfdx.graphics.vertex.VertexLayout;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -382,11 +382,11 @@ public final class SceneryMesh {
     /** A shared prototype is indexed once, independently of its placements and camera. */
     public record Indexed(Buffer vertices, Buffer indices, int count)
             implements io.github.libfdx.core.Disposable {
-        public void draw(io.github.libfdx.graphics.RenderPass pass, Buffer placement, int instances) {
+        public void draw(io.github.libfdx.graphics.pass.RenderPass pass, Buffer placement, int instances) {
             draw(pass, placement, instances, 0);
         }
 
-        void draw(io.github.libfdx.graphics.RenderPass pass, Buffer placement, int instances, int firstIndex) {
+        void draw(io.github.libfdx.graphics.pass.RenderPass pass, Buffer placement, int instances, int firstIndex) {
             pass.setVertexBuffer(vertices);
             pass.setVertexBuffer(1, placement);
             pass.setIndexBuffer(indices);

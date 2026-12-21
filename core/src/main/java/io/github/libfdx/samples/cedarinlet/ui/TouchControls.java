@@ -2,8 +2,20 @@ package io.github.libfdx.samples.cedarinlet.ui;
 
 import io.github.libfdx.Fdx;
 import io.github.libfdx.storage.KeyValueStore;
-import io.github.libfdx.ui.*;
+import io.github.libfdx.ui.Ui;
 import io.github.libfdx.ui.UiJoystickConfig.Mode;
+import io.github.libfdx.ui.UiJoystickConfig;
+import io.github.libfdx.ui.UiJoystickState;
+import io.github.libfdx.ui.UiJoystickStyle;
+import io.github.libfdx.ui.UiModifier;
+import io.github.libfdx.ui.UiPressAnimation;
+import io.github.libfdx.ui.UiRoot;
+import io.github.libfdx.ui.UiScope;
+import io.github.libfdx.ui.style.UiColor;
+import io.github.libfdx.ui.style.UiDrawable;
+import io.github.libfdx.ui.style.UiStyle;
+import io.github.libfdx.ui.style.UiTextStyle;
+import io.github.libfdx.ui.text.UiFonts;
 
 /** Cedar's touch preferences and responsive HUD placement. UI Kit owns gestures and drawing. */
 public final class TouchControls {

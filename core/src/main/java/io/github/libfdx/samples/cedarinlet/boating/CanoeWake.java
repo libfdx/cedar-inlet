@@ -1,7 +1,7 @@
 package io.github.libfdx.samples.cedarinlet.boating;
 
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.Texture;
+import io.github.libfdx.graphics.texture.Texture;
 import io.github.libfdx.graphics.water.RippleGrid;
 import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
 import java.nio.ByteBuffer;

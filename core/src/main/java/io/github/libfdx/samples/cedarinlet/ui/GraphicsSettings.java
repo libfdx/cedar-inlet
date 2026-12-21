@@ -3,7 +3,15 @@ package io.github.libfdx.samples.cedarinlet.ui;
 import io.github.libfdx.Fdx;
 import io.github.libfdx.samples.cedarinlet.sky.CloudSky;
 import io.github.libfdx.storage.KeyValueStore;
-import io.github.libfdx.ui.*;
+import io.github.libfdx.ui.Ui;
+import io.github.libfdx.ui.UiBooleanState;
+import io.github.libfdx.ui.UiContent;
+import io.github.libfdx.ui.UiFloatState;
+import io.github.libfdx.ui.UiIntState;
+import io.github.libfdx.ui.UiModifier;
+import io.github.libfdx.ui.UiScope;
+import io.github.libfdx.ui.UiScrollState;
+import io.github.libfdx.ui.UiState;
 
 /** Display pixels and scene detail are independent choices, shared by all three renderers. */
 public final class GraphicsSettings {

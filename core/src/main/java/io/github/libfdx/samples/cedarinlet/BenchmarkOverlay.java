@@ -1,6 +1,10 @@
 package io.github.libfdx.samples.cedarinlet;
 
-import io.github.libfdx.ui.*;
+import io.github.libfdx.ui.Ui;
+import io.github.libfdx.ui.UiFloatState;
+import io.github.libfdx.ui.UiScope;
+import io.github.libfdx.ui.UiState;
+import io.github.libfdx.ui.style.UiColor;
 
 /** Compact HUD during playback and a scrollable per-location report when the route ends. */
 final class BenchmarkOverlay {

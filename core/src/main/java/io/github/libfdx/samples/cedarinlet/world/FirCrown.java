@@ -6,8 +6,8 @@ import io.github.libfdx.graphics.g3d.impostor.ImpostorTransition;
 /** Crown shapes shared by the instanced branch mesh and its directional captures. */
 public enum FirCrown {
     SLENDER(.85, .15, .88, -.34, .15, 0xa0b2a9, "fir-slender", .065, .31, .49, .31, .94, 6.3),
-    BROAD(1.21, .087, .683, -.163, .129, 0xc0ca98, "fir-broad", 0., .42, .47, .44, .98, 8.5),
-    OPEN_PINE(1.24, .388, .365, .126, .18, 0xe1e7a9, "open-pine", .065, .33, .74, .56, 1.14, 7.6),
+    BROAD(1.21, .087, .683, -.163, .129, 0xc0ca98, "fir-broad", 0., .35, .47, .46, .99, 8.5),
+    OPEN_PINE(1.24, .388, .365, .126, .18, 0xe1e7a9, "open-pine", .065, .12, .52, .56, 1.09, 7.6),
     WIND_PRUNED(1.055, .262, .63, -.135, .45, 0xacc697, "fir-wind-pruned", .065, .26, .48, .56, 1.02, 7.1);
 
     // Height in projected pixels. Fade before distant twigs become subpixel.

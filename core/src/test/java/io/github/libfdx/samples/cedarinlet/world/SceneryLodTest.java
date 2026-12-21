@@ -4,12 +4,12 @@ import static io.github.libfdx.samples.cedarinlet.world.ModelFixtures.MODELS;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.RenderPass;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
+import io.github.libfdx.graphics.pass.RenderPass;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
@@ -518,6 +518,62 @@ class SceneryLodTest {
     }
 
     @Test
+    void trianglesInOneForwardTileAreRejectedOnEveryPlaneAndBatchedInOrder() {
+        for (boolean direct : new boolean[]{false, true}) {
+            var mesh = new SceneryMesh();
+            var up = SceneryMesh.p(0, 1, 0);
+            // All faces are in front of the eye in the very same section. Keep the
+            // two interior triangles and one crossing the right edge, including its
+            // outside vertices. The other six are beyond the six different planes.
+            int[] xs = {0, -80, 80, 0, 0, 1, 0, 0, 35};
+            int[] ys = {0, 0, 0, -80, 80, 0, 0, 0, 0};
+            int[] zs = {100, 100, 100, 100, 100, 100, 1, 250, 100};
+            for (int i = 0; i < xs.length; i++) {
+                mesh.vertex(SceneryMesh.p(xs[i], ys[i], zs[i]), up, 0, 0, MountainBasin.MATERIAL, 0);
+                mesh.vertex(SceneryMesh.p(xs[i] + 5, ys[i], zs[i]), up, 1, 0, MountainBasin.MATERIAL, 0);
+                mesh.vertex(SceneryMesh.p(xs[i], ys[i], zs[i] + 1), up, 0, 1, MountainBasin.MATERIAL, 0);
+            }
+            var cells = mesh.cells(0, mesh.count(), 512);
+            cells.pack(mesh, 0, .1f, 500, new LakeTerrain());
+            cells.subdivide(1, 1, true, mesh.budget);
+            var writes = new ArrayList<ByteBuffer>();
+            var device = recordingDevice(writes);
+            var counts = new ArrayList<Integer>();
+            var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{RenderPass.class}, (p, method, args) -> {
+                        if (method.getName().equals("drawIndexed") || method.getName().equals("draw"))
+                            counts.add((int) args[0]);
+                        return null;
+                    });
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(800, 800)
+                    .nearFar(5, 200).fieldOfView(40).position(0, 0, 0).direction(0, 0, 1).update();
+            try {
+                assertTrue(cells.uploadPage(device, false, direct ? SceneryCells.expansionScratch() : null));
+                for (boolean reflection : new boolean[]{false, true}) {
+                    counts.clear();
+                    cells.prepareTerrain(device, camera, reflection, 0, 0, 0, 0, 650);
+                    cells.drawTerrain(pass, camera, reflection, 0, 0, 0, 0, 650);
+                    assertEquals(9, cells.lastElements());
+                    if (!direct) {
+                        assertEquals(List.of(9), counts);
+                        var selected = writes.get(writes.size() - 1);
+                        assertEquals(18, selected.remaining());
+                        assertEquals(0, selected.getShort(0));
+                        assertEquals(15, selected.getShort(6));
+                        assertEquals(24, selected.getShort(12));
+                    }
+                }
+                camera.direction(0, 0, -1).update();
+                cells.prepareTerrain(device, camera, false, 0, 0, 0, 0, 650);
+                cells.drawTerrain(pass, camera, false, 0, 0, 0, 0, 650);
+                assertEquals(0, cells.lastElements());
+            } finally {
+                cells.dispose();
+            }
+        }
+    }
+
+    @Test
     void reducedMountainRangesCullBehindThePlayerAcrossPages() {
         for (boolean direct : new boolean[]{false, true}) {
             var mesh = new SceneryMesh();
@@ -602,6 +658,47 @@ class SceneryLodTest {
             assertArrayEquals(new int[]{3, 5, 6}, submitted.stream().toArray());
         } finally {
             trees.dispose();
+        }
+    }
+
+    @Test
+    void nearerRidgeHidesOnlyTheLowerSectionOfOneMountainTile() {
+        var mesh = new SceneryMesh();
+        var up = SceneryMesh.p(0, 1, 0);
+        for (int y : new int[]{12, 230}) {
+            int z = y == 12 ? 390 : 410;
+            mesh.vertex(SceneryMesh.p(88, y, z), up, 0, 0, MountainBasin.MATERIAL, 0);
+            mesh.vertex(SceneryMesh.p(92, y, z), up, 1, 0, MountainBasin.MATERIAL, 0);
+            mesh.vertex(SceneryMesh.p(90, y, z + 2), up, 0, 1, MountainBasin.MATERIAL, 0);
+        }
+        var cells = mesh.cells(0, mesh.count(), 352);
+        var basin = new BasinVisibility();
+        cells.basin = basin;
+        cells.pack(mesh, 0, .1f, 500, new LakeTerrain());
+        cells.subdivide(4, 4, true, mesh.budget);
+        cells.mountainOcclusion();
+        var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1280, 960)
+                .nearFar(.1f, 2000).fieldOfView(80).position(90, 12, 0).direction(0, 0, 1).update();
+        var writes = new ArrayList<ByteBuffer>();
+        var device = recordingDevice(writes);
+        try {
+            assertTrue(cells.uploadPage(device));
+            basin.update(90, 12, 0);
+            cells.prepareTerrain(device, camera, false, 0, 0, 0, 0, 650);
+            assertEquals(12, writes.get(writes.size() - 1).remaining());
+            for (int row = 156; row < 162; row++) {
+                for (int col = 164; col < 167; col++) basin.cell(row, col, 120);
+            }
+            basin.update(90, 12, 0);
+            cells.prepareTerrain(device, camera, false, 0, 0, 0, 0, 650);
+            var peak = writes.get(writes.size() - 1);
+            assertEquals(6, peak.remaining());
+            assertEquals(3, peak.getShort(0));
+            basin.enabled = false;
+            cells.prepareTerrain(device, camera, false, 0, 0, 0, 0, 650);
+            assertEquals(12, writes.get(writes.size() - 1).remaining());
+        } finally {
+            cells.dispose();
         }
     }
 
@@ -748,6 +845,90 @@ class SceneryLodTest {
     }
 
     @Test
+    void offAxisStandsAndIndividualCrownsDropOutDuringSmallTurnsAndMirroredViews() throws IOException {
+        var lake = new LakeTerrain();
+        var forest = new ForestStands(lake);
+        var device = recordingDevice(new ArrayList<>());
+        var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{RenderPass.class}, (p, method, args) -> null);
+        try {
+            // The last stand is visible. Earlier stands are off the left and right
+            // sides or above the lens. Two more share the same 64 m edge stand.
+            forest.plant(SceneryMesh.p(80, 0, 210), 16, 0);
+            forest.plant(SceneryMesh.p(500, 0, 210), 16, 0);
+            forest.plant(SceneryMesh.p(300, 250, 210), 16, 0);
+            forest.plant(SceneryMesh.p(387, 0, 220), 16, 0);
+            forest.plant(SceneryMesh.p(406, 0, 220), 16, 0);
+            forest.plant(SceneryMesh.p(300, 0, 500), 16, 0);
+            forest.prepare(device, new SceneryMesh(), MODELS, ShoreAssets.stones(forest), lake);
+            forest.basin.enabled = false;
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(800, 800)
+                    .nearFar(.1f, 1000).fieldOfView(40).position(300, 0, 0);
+            for (boolean mirror : new boolean[]{false, true}) {
+                for (int turn : new int[]{0, -2, 0, 2}) {
+                    double angle = Math.toRadians(turn);
+                    camera.direction((float) Math.sin(angle), 0, (float) Math.cos(angle)).update();
+                    boolean rebuilt = forest.prepareView(camera, mirror, 650, 1, false, 0, null, false, false);
+                    if (turn != 0) assertFalse(rebuilt);
+                    var draws = new ForestStands.FirDraws();
+                    forest.drawCards(pass, mirror, 0, draws);
+                    assertEquals(turn == -2 ? 1 : 2, draws.cards);
+                    assertEquals(1, draws.cardBatches);
+                }
+            }
+        } finally {
+            forest.dispose();
+        }
+    }
+
+    @Test
+    void ridgeInsideACompleteOnScreenBlockRemovesOnlyTheMiddleStand() throws IOException {
+        var lake = new LakeTerrain();
+        var forest = new ForestStands(lake);
+        var writes = new ArrayList<ByteBuffer>();
+        var device = recordingDevice(writes);
+        var counts = new ArrayList<Integer>();
+        var pass = (RenderPass) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{RenderPass.class}, (p, method, args) -> {
+                    if (method.getName().equals("drawIndexed")) counts.add((int) args[1]);
+                    return null;
+                });
+        try {
+            forest.plant(SceneryMesh.p(90, 10, 160), 16, 0);
+            forest.plant(SceneryMesh.p(90, 10, 410), 16, 0);
+            forest.plant(SceneryMesh.p(90, 180, 580), 16, 0);
+            forest.prepare(device, new SceneryMesh(), MODELS, ShoreAssets.stones(forest), lake);
+            var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1000, 800)
+                    .nearFar(.1f, 2000).fieldOfView(110).position(90, 12, 0).direction(0, 0, 1).update();
+            forest.basin.update(90, 12, 0);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
+            forest.drawCards(pass, false, 0, null);
+            for (int row = 156; row < 162; row++) {
+                for (int col = 164; col < 167; col++) forest.basin.cell(row, col, 60);
+            }
+            forest.basin.update(90, 12, 0);
+            for (float dx : new float[]{0, .001f}) {
+                writes.clear();
+                camera.direction(dx, 0, 1).update();
+                forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
+                forest.drawCards(pass, false, 0, null);
+                if (dx == 0) {
+                    var selected = writes.get(writes.size() - 1);
+                    assertEquals(48, selected.remaining());
+                    assertEquals(160f, selected.getFloat(8));
+                    assertEquals(580f, selected.getFloat(32));
+                } else assertTrue(writes.isEmpty(), "Tiny turn should reuse the interrupted block");
+            }
+            forest.basin.enabled = false;
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
+            forest.drawCards(pass, false, 0, null);
+            assertEquals(List.of(3, 2, 2, 3), counts);
+        } finally {
+            forest.dispose();
+        }
+    }
+
+    @Test
     void staticFirBatchKeepsTheVisiblePrefixWhenTheLastStandLeavesTheFrustumOrHidesBehindTerrain() throws IOException {
         var lake = new LakeTerrain();
         var forest = new ForestStands(lake);
@@ -766,8 +947,8 @@ class SceneryLodTest {
             var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1000, 800)
                     .nearFar(.1f, 2000).position(90, 12, 0).direction(0, 0, 1).update();
             forest.basin.update(90, 12, 0);
-            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
-            forest.drawCards(pass, camera, false, 0, draws);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
+            forest.drawCards(pass, false, 0, draws);
             assertEquals(List.of(2), instances);
             // A dry ridge at z ~ 280 m lies between two stands sharing one instance buffer.
             for (int row = 156; row < 162; row++) {
@@ -775,19 +956,19 @@ class SceneryLodTest {
             }
             forest.basin.update(90, 12, 0);
             for (boolean mirror : new boolean[]{false, true}) {
-                assertTrue(forest.prepareView(device, camera, mirror, 650, 1, false, 0, null, false));
-                forest.drawCards(pass, camera, mirror, 0, draws);
+                assertTrue(forest.prepareView(camera, mirror, 650, 1, false, 0, null, false, false));
+                forest.drawCards(pass, mirror, 0, draws);
             }
             // With the mirrored eye 12 m below water the lower rays may pass under
             // the clipped ridge. Close to the water both views can reject the stand.
             camera.position(90, 1, 0).update();
             forest.basin.update(90, 1, 0);
-            forest.prepareView(device, camera, true, 650, 1, false, 0, null, false);
-            forest.drawCards(pass, camera, true, 0, draws);
+            forest.prepareView(camera, true, 650, 1, false, 0, null, false, false);
+            forest.drawCards(pass, true, 0, draws);
             camera.position(90, 12, 196).direction(0, 0, -1).update();
             forest.basin.update(90, 12, 196);
-            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
-            forest.drawCards(pass, camera, false, 0, draws);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
+            forest.drawCards(pass, false, 0, draws);
             assertEquals(List.of(2, 1, 2, 1, 1), instances);
             assertEquals(7, draws.cards);
             assertEquals(5, draws.cardBatches);
@@ -795,8 +976,8 @@ class SceneryLodTest {
             // The visible tail must survive on its own, even without a cached bank.
             camera.direction(0, 0, 1).update();
             forest.basin.enabled = false;
-            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
-            forest.drawCards(pass, camera, false, 0, draws);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
+            forest.drawCards(pass, false, 0, draws);
             assertEquals(8, draws.cards);
             assertEquals(6, draws.cardBatches);
         } finally {
@@ -818,25 +999,25 @@ class SceneryLodTest {
             forest.prepare(device, mesh, MODELS, stones, lake);
             var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1000, 800)
                     .nearFar(.1f, 2000).position(0, 1, 0).lookAt(0, 0, -20).update();
-            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
             var close = submittedTriangles(forest, false);
-            forest.prepareView(device, camera, true, 50, 1, false, 0, null, false);
+            forest.prepareView(camera, true, 50, 1, false, 0, null, false, false);
             var reflected = submittedTriangles(forest, true);
             assertEquals(2, close.size());
             assertEquals(2, reflected.size());
             for (int i = 0; i < 2; i++) assertTrue(reflected.get(i) > 0 && reflected.get(i) < close.get(i));
             assertEquals(close, submittedTriangles(forest, false));
             camera.position(0, 1, 250).lookAt(0, 0, -20).update();
-            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
             assertEquals(reflected, submittedTriangles(forest, false));
             camera.position(0, 1, 1050).lookAt(0, 0, -20).update();
-            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
             var far = submittedTriangles(forest, false);
             assertEquals(2, far.size());
             for (int i = 0; i < 2; i++) assertTrue(far.get(i) > 0 && far.get(i) < reflected.get(i));
             assertEquals(reflected, submittedTriangles(forest, true));
             camera.position(0, 1, 0).lookAt(0, 0, -20).update();
-            forest.prepareView(device, camera, false, 650, 1, false, 0, null, false);
+            forest.prepareView(camera, false, 650, 1, false, 0, null, false, false);
             assertEquals(close, submittedTriangles(forest, false));
         } finally {
             forest.dispose();
@@ -862,7 +1043,7 @@ class SceneryLodTest {
                     });
             for (boolean down : new boolean[]{true, false, true}) {
                 camera.direction(0, down ? -.9f : .5f, -.44f).update();
-                forest.prepareView(device, camera, false, 1200, 1, false, 0, null, false);
+                forest.prepareView(camera, false, 1200, 1, false, 0, null, false, false);
                 copies.clear();
                 forest.drawNeedles(pass, false, 0);
                 assertEquals(down ? List.of() : List.of(1), copies);
@@ -899,7 +1080,7 @@ class SceneryLodTest {
                     });
             for (boolean mirror : new boolean[]{false, true}) for (int sign : new int[]{1, -1}) {
                 camera.direction(0, 0, sign).update();
-                forest.prepareView(device, camera, mirror, 900, 1, false, 0, null, false);
+                forest.prepareView(camera, mirror, 900, 1, false, 0, null, false, false);
                 copies.clear();
                 forest.drawSolids(pass, mirror, 0, false);
                 assertEquals(List.of(1), copies);
@@ -922,11 +1103,11 @@ class SceneryLodTest {
                     .fieldOfView(48).nearFar(.1f, 2000).position(0, 100, 0);
             for (boolean reflected : new boolean[]{false, true}) {
                 camera.direction(0, -1, -.02f).update();
-                assertTrue(forest.prepareView(device, camera, reflected, 900, 1, false, 0, null, false));
+                assertTrue(forest.prepareView(camera, reflected, 900, 1, false, 0, null, false, false));
                 assertFalse(submittedTriangles(forest, reflected).isEmpty());
-                assertFalse(forest.prepareView(device, camera, reflected, 900, 1, false, 0, null, false));
+                assertFalse(forest.prepareView(camera, reflected, 900, 1, false, 0, null, false, false));
                 camera.direction(.02f, -1, 0).update();
-                assertTrue(forest.prepareView(device, camera, reflected, 900, 1, true, 0, null, false));
+                assertTrue(forest.prepareView(camera, reflected, 900, 1, true, 0, null, false, false));
                 assertTrue(submittedTriangles(forest, reflected).isEmpty());
             }
         } finally {
@@ -946,17 +1127,17 @@ class SceneryLodTest {
             forest.prepare(device, new SceneryMesh(), MODELS, stones, lake);
             var camera = new Camera().projection(CameraProjection.PERSPECTIVE).viewport(1000, 800)
                     .nearFar(.1f, 2000).position(0, 0, 0).lookAt(0, 0, -20).update();
-            assertTrue(forest.prepareView(device, camera, false, 650, 1, false, 0, null, false));
+            assertTrue(forest.prepareView(camera, false, 650, 1, false, 0, null, false, false));
             var shore = submittedTriangles(forest, false);
-            forest.prepareView(device, camera, true, 650, 1, false, 0, null, false);
+            forest.prepareView(camera, true, 650, 1, false, 0, null, false, false);
             var reflection = submittedTriangles(forest, true);
-            assertTrue(forest.prepareView(device, camera, false, 650, 1, false, 0, null, true));
+            assertTrue(forest.prepareView(camera, false, 650, 1, false, 0, null, true, false));
             var submerged = submittedTriangles(forest, false);
             assertFalse(submerged.isEmpty());
             assertTrue(shore.size() > submerged.size() && shore.containsAll(submerged));
-            assertFalse(forest.prepareView(device, camera, false, 650, 1, false, 0, null, true));
+            assertFalse(forest.prepareView(camera, false, 650, 1, false, 0, null, true, false));
             assertEquals(reflection, submittedTriangles(forest, true));
-            assertTrue(forest.prepareView(device, camera, false, 650, 1, false, 0, null, false));
+            assertTrue(forest.prepareView(camera, false, 650, 1, false, 0, null, false, false));
             assertEquals(shore, submittedTriangles(forest, false));
         } finally {
             forest.dispose();

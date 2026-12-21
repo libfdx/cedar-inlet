@@ -6,16 +6,73 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.libfdx.graphics.TextureOrigin;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
-import io.github.libfdx.graphics.g3d.CaptureHistory3D;
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
+import io.github.libfdx.graphics.g3d.reflection.CaptureHistory3D;
+import io.github.libfdx.graphics.texture.TextureOrigin;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
 import org.junit.jupiter.api.Test;
 
 class BasinVisibilityTest {
+    @Test
+    void indexedReflectionFootprintsMatchFullHeightScansAfterEdits() {
+        var basin = new BasinVisibility();
+        assertFalse(basin.dryFootprint(0, 0, 0));
+        int side = MountainBasin.SAMPLES - 1;
+        for (int row = 0; row < side; row++) {
+            for (int col = 0; col < side; col++) basin.cell(row, col, 80);
+        }
+        assertTrue(basin.dryFootprint(0, 0, 8999));
+        assertFalse(basin.dryFootprint(0, 0, 9000));
+        basin.cell(0, side - 1, 7);
+        assertFalse(basin.dryFootprint(0, 0, 8999));
+        var random = new java.util.Random(812);
+        for (int i = 0; i < 300; i++) {
+            basin.cell(random.nextInt(side), random.nextInt(side), i % 2 == 0 ? 0 : Double.NaN);
+        }
+        for (int i = 0; i < 2000; i++) {
+            double x = random.nextDouble() * 20000 - 10000;
+            double z = random.nextDouble() * 20000 - 10000;
+            double radius = random.nextDouble() * 1200;
+            assertEquals(basin.minimumHeight(x, z, radius) > BasinVisibility.REFLECTION_SLICE,
+                    basin.dryFootprint(x, z, radius));
+        }
+    }
+
+    @Test
+    void aerialReflectionNeedsDryGroundAcrossTheEntireProjectedStand() {
+        var basin = new BasinVisibility();
+        // The reflected ray from -500 m to +500 m crosses the water halfway to
+        // the stand. Only the crossing is surveyed, not the tree roots.
+        float x = (float) (2000 * MountainBasin.COS), z = (float) (-2000 * MountainBasin.SIN);
+        var stand = box(x, 500, z);
+        for (int row = 158; row <= 161; row++) {
+            for (int col = 176; col <= 179; col++) basin.cell(row, col, 50);
+        }
+        basin.update(0, 500, 0);
+        assertFalse(basin.hidden(stand, true));
+        assertTrue(basin.reflectedCanopyHidden(stand, 16));
+        assertFalse(basin.reflectedCanopyHidden(box(x, 12, z), 16));
+        assertFalse(basin.reflectedCanopyHidden(box(-x, 500, -z), 16));
+        assertFalse(basin.reflectedCanopyHidden(stand, 0));
+        int revision = basin.revision();
+        basin.update(6, 501, 0);
+        assertEquals(revision, basin.revision());
+        assertTrue(basin.reflectedCanopyHidden(stand, 16));
+        basin.enabled = false;
+        assertFalse(basin.reflectedCanopyHidden(stand, 16));
+        basin.enabled = true;
+        // A wet edge invalidates the previous proof, even with a dry centre.
+        basin.cell(159, 178, 0);
+        assertFalse(basin.reflectedCanopyHidden(stand, 16));
+        basin.update(0, 500, 0);
+        assertFalse(basin.reflectedCanopyHidden(stand, 16));
+        basin.update(0, 5, 0);
+        assertFalse(basin.reflectedCanopyHidden(stand, 16));
+    }
+
     @Test
     void ridgeHidesOnlyObjectsEntirelyBehindItsSilhouette() {
         var basin = new BasinVisibility();

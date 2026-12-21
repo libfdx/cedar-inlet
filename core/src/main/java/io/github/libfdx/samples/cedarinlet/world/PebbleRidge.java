@@ -1,11 +1,17 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.graphics.*;
+import io.github.libfdx.graphics.GraphicsDevice;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.vertex.VertexAttribute;
+import io.github.libfdx.graphics.vertex.VertexFormat;
+import io.github.libfdx.graphics.vertex.VertexLayout;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 

@@ -1,17 +1,18 @@
 package io.github.libfdx.samples.cedarinlet.wildlife;
 
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.graphics.*;
+import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.GlbGeometry;
+import io.github.libfdx.graphics.g3d.asset.GlbGeometry;
+import io.github.libfdx.graphics.pass.RenderPass;
 import io.github.libfdx.graphics.shader.reflection.ShaderParameterLayout;
 import io.github.libfdx.graphics.shader.runtime.ShaderParameterBlock;
 import io.github.libfdx.samples.cedarinlet.boating.Canoe;
+import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.world.AlpineShore;
 import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
 import io.github.libfdx.samples.cedarinlet.world.Landing;
 import io.github.libfdx.samples.cedarinlet.world.ModelGeometry;
-import io.github.libfdx.samples.cedarinlet.render.ActorVisibility;
 import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 import java.nio.ByteBuffer;
 import java.util.Random;

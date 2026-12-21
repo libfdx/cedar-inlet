@@ -1,9 +1,9 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
 import java.nio.ByteBuffer;
 
 /** Main lens only. Other passes may see an actor or its shadow outside this view. */

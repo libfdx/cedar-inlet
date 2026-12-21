@@ -616,7 +616,7 @@ class WarehouseTest {
             var paths = Warehouse.SUN_PATHS;
             assertEquals(paths.width(), width);
             int start = 0;
-            for (var grid : new io.github.libfdx.graphics.g3d.DiffuseProbeGrid[]{Warehouse.HALL_GRID, Warehouse.CABIN_GRID}) {
+            for (var grid : new io.github.libfdx.graphics.g3d.lighting.DiffuseProbeGrid[]{Warehouse.HALL_GRID, Warehouse.CABIN_GRID}) {
                 int first = 0, second = 0;
                 for (int i = start; i < start + grid.count(); i++) {
                     for (int j = 0; j < paths.pathsPerProbe(); j++) {

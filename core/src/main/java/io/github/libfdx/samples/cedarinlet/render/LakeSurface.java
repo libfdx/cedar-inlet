@@ -1,18 +1,18 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.RenderPass;
-import io.github.libfdx.graphics.Texture;
-import io.github.libfdx.graphics.TextureDescriptor;
-import io.github.libfdx.graphics.TextureFilter;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.texture.Texture;
+import io.github.libfdx.graphics.texture.TextureDescriptor;
+import io.github.libfdx.graphics.texture.TextureFilter;
 import io.github.libfdx.graphics.water.WaterPatchGrid;
-import io.github.libfdx.math.BoundingBox;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
 import io.github.libfdx.samples.cedarinlet.boating.BeachSurf;
 import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;
 import io.github.libfdx.samples.cedarinlet.world.BasinVisibility;
@@ -80,6 +80,7 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
     private final Texture heights;
     private float eyeX, eyeZ, altitude, split;
     private int horizonRevision;
+    private boolean testedStructures;
     private BasinVisibility basin;
     private final float[] view = new float[16], preparedView = new float[16];
     private boolean prepared, nearBank;
@@ -136,12 +137,14 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
         camera.combined().copyValues(view, 0);
         var eye = camera.position();
         float height = Math.abs(eye.y()) * ALTITUDE_SCALE;
-        if (prepared && basin == horizon && horizonRevision == revision && split == splitFactor(economical)
+        boolean structures = horizon != null && horizon.hasOccluders();
+        if (prepared && testedStructures == structures && basin == horizon && horizonRevision == revision && split == splitFactor(economical)
                 && eyeX == eye.x() && eyeZ == eye.z() && altitude == height && Arrays.equals(view, preparedView))
             return waves.count + flat.count != 0;
         prepared = false;
         basin = horizon;
         horizonRevision = revision;
+        testedStructures = structures;
         frustum.update(camera);
         eyeX = eye.x();
         eyeZ = eye.z();
@@ -172,7 +175,8 @@ public final class LakeSurface implements Disposable, WaterPatchGrid.Visitor {
     public boolean visible(float x, float z, float size) {
         bounds.min().set(x, -LakeWaves.SURFACE_BOUND, z);
         bounds.max().set(x + size, LakeWaves.SURFACE_BOUND, z + size);
-        return frustum.isVisible(bounds, null) && (basin == null || !basin.hidden(bounds, false));
+        return frustum.isVisible(bounds, null) && (basin == null
+                || !basin.hidden(bounds, false) && (!testedStructures || !basin.behindStructure(bounds)));
     }
 
     @Override

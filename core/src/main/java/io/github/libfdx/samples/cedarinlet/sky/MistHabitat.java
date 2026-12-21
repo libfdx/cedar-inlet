@@ -1,11 +1,10 @@
 package io.github.libfdx.samples.cedarinlet.sky;
 
-import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
-
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.Texture;
-import io.github.libfdx.graphics.TextureDescriptor;
-import io.github.libfdx.graphics.TextureFilter;
+import io.github.libfdx.graphics.texture.Texture;
+import io.github.libfdx.graphics.texture.TextureDescriptor;
+import io.github.libfdx.graphics.texture.TextureFilter;
+import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
 import java.nio.ByteBuffer;
 
 /** Two world-space charts of open water and its shelter from the prevailing wind. */

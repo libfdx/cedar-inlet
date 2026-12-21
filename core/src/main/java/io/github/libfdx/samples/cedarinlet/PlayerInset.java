@@ -2,11 +2,11 @@ package io.github.libfdx.samples.cedarinlet;
 
 import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.GraphicsFrame;
-import io.github.libfdx.graphics.OffscreenTarget;
-import io.github.libfdx.graphics.TextureFilter;
-import io.github.libfdx.graphics.TextureFormat;
 import io.github.libfdx.graphics.effects.PostProcessor;
 import io.github.libfdx.graphics.g2d.TextureRegion;
+import io.github.libfdx.graphics.target.OffscreenTarget;
+import io.github.libfdx.graphics.texture.TextureFilter;
+import io.github.libfdx.graphics.texture.TextureFormat;
 import io.github.libfdx.ui.Ui;
 import io.github.libfdx.ui.UiRoot;
 import io.github.libfdx.ui.UiScope;

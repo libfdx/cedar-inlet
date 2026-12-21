@@ -1,6 +1,6 @@
 package io.github.libfdx.samples.cedarinlet.art;
 
-import io.github.libfdx.graphics.g3d.DiffuseProbeGrid;
+import io.github.libfdx.graphics.g3d.lighting.DiffuseProbeGrid;
 import io.github.libfdx.samples.cedarinlet.art.BakeGeometry.Node;
 import io.github.libfdx.samples.cedarinlet.art.BakeGeometry.V;
 import io.github.libfdx.samples.cedarinlet.world.Boathouse;

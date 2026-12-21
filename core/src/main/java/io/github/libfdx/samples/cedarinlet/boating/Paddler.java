@@ -1,9 +1,8 @@
 package io.github.libfdx.samples.cedarinlet.boating;
 
-import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
-
-import io.github.libfdx.graphics.g3d.GlbGeometry;
+import io.github.libfdx.graphics.g3d.asset.GlbGeometry;
 import io.github.libfdx.samples.cedarinlet.world.ModelGeometry;
+import io.github.libfdx.samples.cedarinlet.world.SceneryMesh;
 
 /** Seated Rocketbox mesh. Vertex weights drive the upper arm, forearm and hand. */
 public final class Paddler {

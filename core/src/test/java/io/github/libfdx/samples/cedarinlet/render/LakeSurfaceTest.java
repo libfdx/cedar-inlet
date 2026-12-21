@@ -1,12 +1,12 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.BufferDescriptor;
-import io.github.libfdx.graphics.RenderPass;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.Texture;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.texture.Texture;
 import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;
 import io.github.libfdx.samples.cedarinlet.world.LakeFootprint;
 import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;

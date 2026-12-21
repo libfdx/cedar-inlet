@@ -1635,7 +1635,8 @@ fn cloudToSurface(ray:vec3f,range:f32,hit:vec2f)->vec4f {
 }
 fn withViewCloud(clear:vec3f,end:vec3f)->vec3f {
     let eye=eyePosition();let morning=scene.sunDirection.w>.25;
-    if(scene.debugLight.y<.5 || scene.weather.x<=0. || max(eye.y,end.y)<=CLOUD_BASE || min(eye.y,end.y)>=cloudTop(morning)){return clear;}
+    if(scene.geometryEye.w>.5 || scene.debugLight.y<.5 || scene.weather.x<=0. ||
+       max(eye.y,end.y)<=CLOUD_BASE || min(eye.y,end.y)>=cloudTop(morning)){return clear;}
     let delta=end-eye;let range=length(delta);let ray=delta/max(.00001,range);
     let hit=cloudInterval(eye.y,ray.y,morning);
     if(range<=hit.x || min(hit.y,CLOUD_RANGE)<=hit.x){return clear;}
@@ -3621,7 +3622,7 @@ fn nightSky(ray:vec3f,mu:f32,direct:f32)->vec3f {
     let mu=dot(ray,sun);
     var sky:vec3f;
     let night=scene.exterior.w;
-    let upperCover=vec2f(scene.debugLight.y*scene.weather.x,scene.weather.y);
+    let upperCover=vec2f(select(scene.debugLight.y*scene.weather.x,0.,scene.geometryEye.w>.5),scene.weather.y);
     if(night>=1.){sky=nightSky(ray,mu,direct);}
     else if(night<=0.){
         let air=clearAtmosphere(ray,sun,morning,direct,eye.y);
@@ -3936,8 +3937,9 @@ fn lodNoise(plane:vec3f)->f32 {
 }
 fn lodPattern(v:Surface)->f32 { return lodNoise(v.lodPlane); }
 
+const CABIN_CEILING=4.5;
 fn insideCabin(p:vec3f)->bool {
-    if(p.y>4.5 || p.z> -3. || p.z< -12.){return false;}
+    if(p.y>CABIN_CEILING || p.z> -3. || p.z< -12.){return false;}
     return all(abs(cabinPlan(p))<vec2f(2.99,3.19));
 }
 // Only opaque needles on the instanced tree meshes (material 31) enter
@@ -3957,9 +3959,13 @@ fn firRadiance(world:vec3f,normal:vec3f,pigment:vec3f)->vec4f {
 
 @fragment fn cardFragment(v:FirCard)->@location(0) vec4f {
     let dx=dpdx(v.uv);let dy=dpdy(v.uv);
-    if(insideCabin(v.world) || lodNoise(v.lodPlane)>=v.tree.x || (scene.passInfo.x==1. && v.world.y < -.015)){discard;return vec4f(0.);}
+    // A complete card always passes the fractional LOD mask. Test fades
+    // before the atlas so a rejected transition costs no texture reads.
+    if(v.tree.x<1. && lodNoise(v.lodPlane)>=v.tree.x){discard;return vec4f(0.);}
     let crown=sampleCrown(v,dx,dy);
     if(crown.leaf.a==0.){discard;return vec4f(0.);}
+    // Only surviving, low fragments can reach the cabin or mirror clip.
+    if(v.world.y<=CABIN_CEILING && (insideCabin(v.world) || (scene.passInfo.x==1. && v.world.y < -.015))){discard;return vec4f(0.);}
     return treeColor(firRadiance(crown.world,crown.normal,crown.leaf.rgb*v.tint),true);
 }
 

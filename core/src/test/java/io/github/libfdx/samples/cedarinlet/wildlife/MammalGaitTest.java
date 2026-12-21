@@ -2,7 +2,7 @@ package io.github.libfdx.samples.cedarinlet.wildlife;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import io.github.libfdx.graphics.g3d.GlbGeometry;
+import io.github.libfdx.graphics.g3d.asset.GlbGeometry;
 import io.github.libfdx.samples.cedarinlet.boating.Canoe;
 import io.github.libfdx.samples.cedarinlet.world.LakeTerrain;
 import io.github.libfdx.samples.cedarinlet.world.ModelGeometry;

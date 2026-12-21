@@ -1,20 +1,19 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;
-import io.github.libfdx.samples.cedarinlet.render.Backdrop;
-
 import io.github.libfdx.core.Disposable;
-import io.github.libfdx.graphics.Buffer;
-import io.github.libfdx.graphics.BufferDescriptor;
 import io.github.libfdx.graphics.GraphicsDevice;
-import io.github.libfdx.graphics.RenderPass;
-import io.github.libfdx.graphics.Texture;
+import io.github.libfdx.graphics.buffer.Buffer;
+import io.github.libfdx.graphics.buffer.BufferDescriptor;
 import io.github.libfdx.graphics.camera.Camera;
-import io.github.libfdx.graphics.g3d.FrustumCuller3D;
+import io.github.libfdx.graphics.g3d.culling.FrustumCuller3D;
 import io.github.libfdx.graphics.g3d.lod.InstanceLodView;
 import io.github.libfdx.graphics.g3d.lod.ModelLodConfig;
-import io.github.libfdx.math.BoundingBox;
+import io.github.libfdx.graphics.pass.RenderPass;
+import io.github.libfdx.graphics.texture.Texture;
 import io.github.libfdx.math.Vector3;
+import io.github.libfdx.math.spatial.BoundingBox;
+import io.github.libfdx.samples.cedarinlet.boating.LakeWaves;
+import io.github.libfdx.samples.cedarinlet.render.Backdrop;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -62,6 +61,7 @@ public final class ForestStands implements Disposable {
         private Buffer instances;
         private Cell[] stands;
         private float maxTreeHeight;
+        private int reflectionRevision;
         private int[] crownEnds;
 
         Cell(Cover cover, int visibilitySlot, int count, BoundingBox bounds, float[] transforms) {
@@ -75,6 +75,7 @@ public final class ForestStands implements Disposable {
     }
 
     public final BasinVisibility basin = new BasinVisibility();
+    private int blockers;
     private final BasinVisibility.VisibilityCache horizon = new BasinVisibility.VisibilityCache();
     private GraphicsDevice device;
     private final SceneryMesh.Indexed[] firNeedles = new SceneryMesh.Indexed[FirCrown.FORMS.length];
@@ -484,6 +485,13 @@ public final class ForestStands implements Disposable {
             }
         }
         groupCanopy(mesh.budget);
+        for (Batches view : views) {
+            view.staticBlocks = new Cell[canopyBlocks.size()];
+            view.staticCards = new int[canopyBlocks.size()];
+            view.screenedBlocks = new Cell[canopyBlocks.size()];
+            view.prefixRevision = new int[canopyBlocks.size()];
+            view.visiblePrefix = new int[canopyBlocks.size()];
+        }
         horizon.reserve(cells.size() + canopyBlocks.size());
         planting.clear();
         layout = null;
@@ -559,7 +567,8 @@ public final class ForestStands implements Disposable {
             block.stands = group.toArray(new Cell[0]);
             for (Cell stand : block.stands) {
                 for (int i = 3; i < stand.transforms.length; i += 6)
-                    block.maxTreeHeight = Math.max(block.maxTreeHeight, 16 * stand.transforms[i]);
+                    stand.maxTreeHeight = Math.max(stand.maxTreeHeight, 16 * stand.transforms[i]);
+                block.maxTreeHeight = Math.max(block.maxTreeHeight, stand.maxTreeHeight);
             }
             canopyBlocks.add(block);
         }
@@ -601,6 +610,42 @@ public final class ForestStands implements Disposable {
         return focal * (.024f / .65f);
     }
 
+    private ByteBuffer selection = ByteBuffer.allocateDirect(0);
+
+    // Only reorder the live card list when its padded placements are rebuilt.
+    // Near opaque texels can then reject the same pixels on more distant cards.
+    // Each bucket retains planting order, including trees sharing a depth.
+    static final class CardOrder {
+        private static final int STRIDE = 6;
+        private final int[] heads = new int[256];
+        private int[] next = new int[0];
+        private float[] records = new float[0];
+
+        void nearFirst(FloatBuffer cards, float x, float y, float z) {
+            int size = cards.position();
+            if (size <= STRIDE) return;
+            if (records.length < size) {
+                records = new float[cards.capacity()];
+                next = new int[records.length / STRIDE];
+            }
+            cards.flip().get(records, 0, size);
+            Arrays.fill(heads, -1);
+            for (int i = size - STRIDE; i >= 0; i -= STRIDE) {
+                float dx = records[i] - x, dy = records[i + 1] + 8 * records[i + 3] - y, dz = records[i + 2] - z;
+                int band = Math.min(heads.length - 1, (int) (Math.sqrt(dx * dx + dy * dy + dz * dz) / 4));
+                next[i / STRIDE] = heads[band];
+                heads[band] = i;
+            }
+            cards.clear();
+            for (int head : heads) {
+                for (int i = head; i >= 0; i = next[i / STRIDE]) cards.put(records, i, STRIDE);
+            }
+        }
+
+    }
+
+    private final CardOrder cardOrder = new CardOrder();
+
     private final class InstanceBatch {
         private final int prototype;
         private ByteBuffer data = ByteBuffer.allocateDirect(256 * 24).order(ByteOrder.nativeOrder());
@@ -624,17 +669,119 @@ public final class ForestStands implements Disposable {
                 values = larger;
             }
             values.put(source, offset, length);
+            dirty = true;
+        }
+
+        // Selection indices refer to the padded placement cache. Preserve its order,
+        // including the near-trunk prefix. A small turn may change the visible subset
+        // without rebuilding placements or touching the other camera's buffers.
+        // Pairs of instance offsets [first, end). One whole visible plot needs no per-tuft work.
+        private int[] selected;
+        private int rangeEnds;
+        private boolean dirty;
+        private int relief;
+
+        // Grass LOD runs retain their original plot bounds. Most plots are
+        // wholly inside or outside, so only boundary tufts need six plane tests.
+        private BoundingBox[] plots;
+        private int[] plotEnds;
+        private int plotCount;
+
+        void addPlot(BoundingBox bounds, float[] source, int first, int length) {
+            if (length == 0) return;
+            if (plots == null) {
+                plots = new BoundingBox[64];
+                plotEnds = new int[64];
+            }
+            if (plotCount == plots.length) {
+                plots = Arrays.copyOf(plots, plotCount * 2);
+                plotEnds = Arrays.copyOf(plotEnds, plotCount * 2);
+            }
+            add(source, first, length);
+            if (plotCount == 0 || plots[plotCount - 1] != bounds) plots[plotCount++] = bounds;
+            plotEnds[plotCount - 1] = values.position() / 6;
+        }
+
+        void select(boolean fir, double reach, int prefix) {
+            select(fir, reach, prefix, null);
+        }
+
+        void select(boolean fir, double reach, int prefix, Vector3 tussockEye) {
+            int size = values.position() / 6;
+            // At worst, every second instance survives as a separate range.
+            if (selected == null || selected.length < size + 1) selected = new int[values.capacity() / 6 + 1];
+            rangeEnds = 0;
+            int start = 0;
+            for (int plot = 0, end = 0; end < size; plot++) {
+                int first = end;
+                end = plotCount == 0 ? size : plotEnds[plot];
+                int planes = plotCount == 0 ? FrustumCuller3D.ALL_PLANES
+                        : frustum.intersectingPlanes(plots[plot], FrustumCuller3D.ALL_PLANES);
+                int candidates = planes < 0 || blockers == 0 || plotCount == 0 ? blockers
+                        : basin.structures.faces.intersectingOccluders(plots[plot], blockers);
+                if (planes == 0 && candidates == 0) continue;
+                if (planes < 0 || candidates < 0) {
+                    keep(start, first);
+                    start = end;
+                    continue;
+                }
+                for (int i = first; i < end; i++) {
+                    int at = i * 6;
+                    double scale = values.get(at + 3);
+                    double y = values.get(at + 1) + (fir ? 8 * scale : 0);
+                    double radius = reach * scale + .1;
+                    double x = values.get(at), z = values.get(at + 2);
+                    if ((tussockEye == null || GrassBlades.withinTuftRange(x - tussockEye.x(),
+                            y - tussockEye.y(), z - tussockEye.z(), scale, .05))
+                            && (planes == 0 || frustum.outsidePlanes(x, y, z, radius, planes) == 0)
+                            && (candidates == 0 || !basin.structures.faces.hidden(x, y, z, radius, candidates))) continue;
+                    keep(start, i);
+                    start = i + 1;
+                }
+            }
+            keep(start, size);
+            int kept = 0;
+            relief = 0;
+            for (int i = 0; i < rangeEnds; i += 2) {
+                kept += selected[i + 1] - selected[i];
+                if (selected[i] < prefix) relief += Math.min(prefix, selected[i + 1]) - selected[i];
+            }
+            if (!dirty && count == kept) return;
+            dirty = false;
+            if (kept == size) {
+                upload();
+                return;
+            }
+            if (selection.capacity() < kept * 24)
+                selection = ByteBuffer.allocateDirect(data.capacity()).order(ByteOrder.nativeOrder());
+            selection.clear();
+            for (int i = 0; i < rangeEnds; i += 2) {
+                data.clear().limit(selected[i + 1] * 24).position(selected[i] * 24);
+                selection.put(data);
+            }
+            upload(selection.flip(), kept);
+        }
+
+        private void keep(int first, int end) {
+            if (first == end) return;
+            if (selected[rangeEnds] != first || selected[rangeEnds + 1] != end) dirty = true;
+            selected[rangeEnds++] = first;
+            selected[rangeEnds++] = end;
         }
 
         void upload() {
-            count = values.position() / 6;
+            data.clear().limit(values.position() * 4);
+            upload(data, values.position() / 6);
+        }
+
+        void upload(ByteBuffer source, int size) {
+            count = size;
             if (count == 0) return;
-            data.clear().limit(count * 24);
-            if (instances == null || instances.size() < data.remaining()) {
+            if (instances == null || instances.size() < source.remaining()) {
                 if (instances != null) instances.dispose();
                 instances = device.createBuffer(BufferDescriptor.vertex("Visible shoreline instances", data.capacity()));
             }
-            device.writeBuffer(instances, data);
+            device.writeBuffer(instances, source);
         }
 
         void draw(RenderPass pass) {
@@ -666,10 +813,20 @@ public final class ForestStands implements Disposable {
         final ArrayList<Cell> orderedCanopy = new ArrayList<>();
         final ArrayList<Cell> nearbyCells = new ArrayList<>();
         float cellX = Float.NaN, cellZ, treeReach, coverReach;
+        Cell[] staticBlocks;
+        int[] staticCards;
+        int[] prefixRevision, visiblePrefix;
+        Cell[] screenedBlocks;
+        int screenedCount, screenedRevision;
+        final InstanceBatch screenedCards = new InstanceBatch(FAR_FIR);
+        int staticCount;
         final InstanceBatch liveCards = new InstanceBatch(FAR_FIR), outerCards = new InstanceBatch(FAR_FIR);
         final InstanceBatch tussocks = new InstanceBatch(BUNCHGRASS);
         final InstanceBatch[] grass = new InstanceBatch[2 * GrassBlades.LEVELS];
         final InstanceBatch[] rocks = new InstanceBatch[2 * 3 * BasinTalus.SHAPES];
+        final float[] lastSelection = new float[16];
+        int lastLayer = Integer.MIN_VALUE;
+        int blockers;
         float grassX = Float.NaN, grassY, grassZ, grassFx, grassFy, grassFz, grassFocal, grassAspect;
         double grassRx, grassRy, grassRz;
 
@@ -756,32 +913,6 @@ public final class ForestStands implements Disposable {
                     || (vertical > 0 && beyondFir(vertical, ((rise >= 0 ? uy : -uy) - fy * tanY) / padY, scale, bounds));
         }
 
-        // An immutable block can only drop its tail. If it straddles the eye or the
-        // cache boundary, gather its visible stands in the existing dynamic stream.
-        // Use the stored batch lens for both decisions, even while the camera moves.
-        boolean splitCards(Cell block, boolean reflected) {
-            if (liveCanopyRadius > 0 && !Backdrop.distant(block.bounds, canopyX, canopyZ, liveCanopyRadius)) return true;
-            var lo = block.bounds.min();
-            var hi = block.bounds.max();
-            double y = reflected ? -fy : fy;
-            return fx * ((fx < 0 ? hi.x() : lo.x()) - ex)
-                    + y * ((y < 0 ? hi.y() : lo.y()) - (reflected ? -ey : ey))
-                    + fz * ((fz < 0 ? hi.z() : lo.z()) - ez) < 0;
-        }
-
-        void collectCards(Cell stand, boolean reflected, float treeFocal) {
-            var poses = stand.transforms;
-            for (int i = 0; i < poses.length; i += 6) {
-                double scale = poses[i + 3];
-                double x = poses[i] - ex, z = poses[i + 2] - ez;
-                double center = poses[i + 1] + 8 * scale;
-                double y = (reflected ? -center : center) - ey;
-                if (!outside(x, y, z, 11 * scale + 2.6)
-                        && FirCrown.needsCard(16 * scale * treeFocal, Math.sqrt(x * x + y * y + z * z)))
-                    outerCards.add(poses, i, 6);
-            }
-        }
-
         void collectTalus(boolean reflected) {
             if (terrain.talus == null) return;
             for (var batch : rocks) batch.values.clear();
@@ -810,8 +941,7 @@ public final class ForestStands implements Disposable {
                         // One 192 m talus block can surround the eye. Keep the full
                         // rock plus both travel allowances while reusing this list.
                         double height = reflected ? -poses[i + 1] - ey : dy;
-                        double depth = dx * fx + height * fy + dz * fz;
-                        if (depth < -(BasinTalus.RADIUS * poses[i + 3] + 8 + 2.5)) continue;
+                        if (outside(dx, height, dz, BasinTalus.RADIUS * poses[i + 3] + 8 + 2.5)) continue;
                         int band = group + shape;
                         if (area < 49 * squared) {
                             rocks[band + 2 * BasinTalus.SHAPES].add(poses, i, 6);
@@ -823,7 +953,6 @@ public final class ForestStands implements Disposable {
                     }
                 }
             }
-            for (var batch : rocks) batch.upload();
         }
 
         void collectGround(boolean reflected, boolean recapture) {
@@ -835,7 +964,10 @@ public final class ForestStands implements Disposable {
             grassFx = fx; grassFy = fy; grassFz = fz; grassFocal = focal; grassAspect = aspect;
             collectTalus(reflected);
             if (meadows == null) return;
-            for (var batch : grass) batch.values.clear();
+            for (var batch : grass) {
+                batch.values.clear();
+                batch.plotCount = 0;
+            }
             // The last fans fade to their soil plane in grassVertex. Leave headroom
             // for movement and zoom while these instance lists are reused.
             double visibleRange = GrassBlades.visibleRange(focal, reflected);
@@ -867,7 +999,7 @@ public final class ForestStands implements Disposable {
                 // A block spanning the last fade must still be split. Otherwise
                 // even its fully collapsed stands reach the vertex shader.
                 if (!testTufts && near == far) {
-                    grass[group + near].add(poses, 0, poses.length);
+                    grass[group + near].addPlot(bounds, poses, 0, poses.length);
                     continue;
                 }
                 // Six metres for a bent tuft, eight for travel and extra angular
@@ -894,15 +1026,14 @@ public final class ForestStands implements Disposable {
                         level = grassLevel(Math.sqrt(distanceSquared), focal * offset, visibleRange);
                     }
                     if (level != previousLevel) {
-                        if (previousLevel < GrassBlades.LEVELS) grass[group + previousLevel].add(poses, firstPose, i - firstPose);
+                        if (previousLevel < GrassBlades.LEVELS) grass[group + previousLevel].addPlot(bounds, poses, firstPose, i - firstPose);
                         firstPose = i;
                         previousLevel = level;
                     }
                 }
-                if (previousLevel < GrassBlades.LEVELS) grass[group + previousLevel].add(poses, firstPose, poses.length - firstPose);
+                if (previousLevel < GrassBlades.LEVELS) grass[group + previousLevel].addPlot(bounds, poses, firstPose, poses.length - firstPose);
             }
             meadows.finishView(reflected, visibleStands);
-            for (var batch : grass) batch.upload();
         }
 
         private double distance(Cell c) {
@@ -1031,6 +1162,7 @@ public final class ForestStands implements Disposable {
         void dispose() {
             liveCards.dispose();
             outerCards.dispose();
+            screenedCards.dispose();
             tussocks.dispose();
             for (var batch : grass) batch.dispose();
             for (var batch : rocks) batch.dispose();
@@ -1068,6 +1200,11 @@ public final class ForestStands implements Disposable {
             boolean captured = i >= GrassBlades.LEVELS;
             if (layer == 0 || captured == (layer > 0)) grass[i].draw(pass);
         }
+    }
+
+    private static boolean stone(int type) {
+        return type >= STONES && type < FAR_FIR || type >= CLOSE_STONES && type < DISTANT_SEDGE
+                || type >= FAR_STONES && type < FIELD_GRASS;
     }
 
     private static boolean staticInstance(int type) {
@@ -1111,8 +1248,7 @@ public final class ForestStands implements Disposable {
     private static int floorCapacity(int type) {
         if (type == BasinFloor.MEADOW || type == DISTANT_MEADOW) return BasinFloor.GRASS_CAPACITY;
         if (type == BasinFloor.SEDGE || type == BasinFloor.BRUSH || type == DISTANT_SEDGE || type == MIDDLE_BRUSH || type == DISTANT_BRUSH
-                || (type >= STONES && type < FAR_FIR) || (type >= CLOSE_STONES && type < DISTANT_SEDGE)
-                || (type >= FAR_STONES && type < FIELD_GRASS))
+                || stone(type))
             return BasinFloor.SCATTER_CAPACITY;
         return 0;
     }
@@ -1163,8 +1299,10 @@ public final class ForestStands implements Disposable {
         var batch = views[reflected ? 1 : 0];
         if (batch.nearestTrunk > range) return;
         for (int i = 0; i < batch.visible.length; i++) {
-            if (batch.reliefCount[i] > 0)
-                drawPrototype(pass, i % prototypes.length, batch.visible[i].instances, batch.reliefCount[i]);
+            if (batch.reliefCount[i] == 0) continue;
+            var instances = batch.visible[i];
+            int count = firTypeId(i % prototypes.length) ? instances.relief : batch.reliefCount[i];
+            if (count > 0) drawPrototype(pass, i % prototypes.length, instances.instances, count);
         }
     }
 
@@ -1203,7 +1341,61 @@ public final class ForestStands implements Disposable {
         frustum.update(mirroredCamera);
     }
 
-    public boolean prepareView(GraphicsDevice device, Camera camera, boolean reflected, float focal, float branchScale,
+    /** Prepare the live pass, including the distant layer when there is no reusable bank. */
+    public boolean prepareView(Camera camera, boolean reflected, float focal, float branchScale,
+            boolean mainViewRebuilt, float liveRadius, Backdrop backdrop, boolean submerged, boolean cached) {
+        boolean rebuilt = preparePlacements(camera, reflected, focal, branchScale, mainViewRebuilt, liveRadius, backdrop, submerged);
+        var v = views[reflected ? 1 : 0];
+        int layer = cached ? -1 : 0;
+        int mask = basin.structures == null ? 0 : basin.structures.mask(camera, reflected);
+        boolean changed = rebuilt || layer != v.lastLayer || v.blockers != mask;
+        v.blockers = mask;
+        var matrix = camera.combined();
+        for (int i = 0; !changed && i < 16; i++)
+            changed = matrix.get(i % 4, i / 4) != v.lastSelection[i];
+        if (changed) {
+            selectInstances(camera, reflected, layer, false);
+            matrix.copyValues(v.lastSelection, 0);
+            v.lastLayer = layer;
+        }
+        return rebuilt;
+    }
+
+    /** Select the cached layer only on a capture, with the capture's actual projection. */
+    public void prepareBank(Camera camera, boolean reflected, boolean local) {
+        selectInstances(camera, reflected, 1, local);
+    }
+
+    private void selectInstances(Camera camera, boolean reflected, int layer, boolean local) {
+        updateFrustum(camera, reflected);
+        blockers = basin.structures == null ? 0 : basin.structures.mask(camera, reflected);
+        var v = views[reflected ? 1 : 0];
+        // The padded placement cache can extend well behind the eye. Blades and
+        // seed heads share one live selection, including in the mirrored view.
+        if (layer <= 0) v.tussocks.select(false, GrassBlades.TUSSOCK_RADIUS, 0,
+                (reflected ? mirroredCamera : camera).position());
+        for (int i = 0; i < v.grass.length; i++) {
+            if (layer == 0 || (i >= GrassBlades.LEVELS) == (layer > 0))
+                v.grass[i].select(false, GrassBlades.RADIUS, 0);
+        }
+        for (int i = 0; i < v.rocks.length; i++) {
+            boolean captured = local || i >= v.rocks.length / 2;
+            if (layer == 0 || captured == (layer > 0)) v.rocks[i].select(false, BasinTalus.RADIUS, 0);
+        }
+        for (int i = 0; i < v.visible.length; i++) {
+            if (v.visible[i] == null) continue;
+            int type = i % prototypes.length;
+            boolean fir = firTypeId(type);
+            if (!fir && !stone(type)) continue;
+            boolean captured = i < 2 * prototypes.length && (i >= prototypes.length || !fir && local);
+            // Fitted bank rocks have a larger envelope than the upright talus.
+            if (layer == 0 || captured == (layer > 0)) v.visible[i].select(fir, fir ? 11 : 3, v.reliefCount[i]);
+        }
+        if (layer <= 0) v.liveCards.select(true, 11, 0);
+        if (layer >= 0) prepareCards(camera, reflected);
+    }
+
+    private boolean preparePlacements(Camera camera, boolean reflected, float focal, float branchScale,
             boolean mainViewRebuilt, float liveRadius, Backdrop backdrop, boolean submerged) {
         var view = views[reflected ? 1 : 0];
         // A centimetre of travel can cross the interface. Discard the old selection even
@@ -1259,7 +1451,6 @@ public final class ForestStands implements Disposable {
         view.aspect = aspect;
         if (trees && !submerged) view.orderCanopy();
         view.liveCards.values.clear();
-        view.outerCards.values.clear();
         if (!reflected) {
             nearbySedges.values.clear();
             nearbyFerns.values.clear();
@@ -1337,26 +1528,14 @@ public final class ForestStands implements Disposable {
             }
             if (cell.firstProp >= 0) view.appendProps(cell, type);
         }
-        if (trees && !submerged) {
-            for (Cell block : view.orderedCanopy) {
-                if (!view.splitCards(block, reflected) || !frustum.isVisible(block.bounds, null)
-                        || hidden(block, reflected)) continue;
-                for (Cell stand : block.stands) {
-                    if (view.liveCanopyRadius > 0
-                            && !Backdrop.distant(stand.bounds, view.canopyX, view.canopyZ, view.liveCanopyRadius)) continue;
-                    if (frustum.isVisible(stand.bounds, null) && !hidden(stand, reflected))
-                        view.collectCards(stand, reflected, treeFocal);
-                }
-            }
-        }
-        view.liveCards.upload();
-        view.outerCards.upload();
-        for (int i = 0; i < placed; i++) if (view.visible[i] != null) view.visible[i].upload();
+        for (int i = 0; i < placed; i++)
+            if (view.visible[i] != null && !firTypeId(i % prototypes.length) && !stone(i % prototypes.length)) view.visible[i].upload();
         if (!reflected) {
             view.mappedSedges = nearbySedges.values.position();
             view.mappedFerns = nearbyFerns.values.position();
             view.mappedMeadow = nearbyMeadow.values.position();
         }
+        cardOrder.nearFirst(view.liveCards.values, view.ex, reflected ? -view.ey : view.ey, view.ez);
         refreshFloor(view, reflected);
         return true;
     }
@@ -1364,6 +1543,7 @@ public final class ForestStands implements Disposable {
     // A tile can finish on any frame. Append only the streamed instances to the
     // same padded view so a worker deadline cannot change a distant fir's LOD.
     private void refreshFloor(Batches view, boolean reflected) {
+        view.lastLayer = Integer.MIN_VALUE;
         view.floorRevision = floorRevision;
         view.floorFrames = 0;
         int first = 2 * prototypes.length;
@@ -1376,8 +1556,8 @@ public final class ForestStands implements Disposable {
         }
         view.tussocks.values.clear();
         if (floorVisible) collectFloor(view, reflected);
-        view.tussocks.upload();
-        for (int i = first; i < view.visible.length; i++) if (view.visible[i] != null) view.visible[i].upload();
+        for (int i = first; i < view.visible.length; i++)
+            if (view.visible[i] != null && !stone(i % prototypes.length)) view.visible[i].upload();
         if (!reflected) {
             nearbySedges.upload();
             nearbyFerns.upload();
@@ -1525,8 +1705,7 @@ public final class ForestStands implements Disposable {
                 float x = blades[at] - view.ex, y = blades[at + 1], z = blades[at + 2] - view.ez;
                 float dy = (reflected ? -y : y) - view.ey;
                 // grassSurface fades smaller tufts sooner. Allow 2.5 m for view reuse.
-                float range = 16 + 3.54f * blades[at + 3];
-                if (x * x + dy * dy + z * z > range * range) continue;
+                if (!GrassBlades.withinTuftRange(x, dy, z, blades[at + 3], 2.6)) continue;
                 if (!view.outside(x, dy, z, 4.5)) view.tussocks.add(blades, at, 6);
             }
         }
@@ -1641,19 +1820,134 @@ public final class ForestStands implements Disposable {
                 draws.meshes += batch.count;
                 draws.meshTriangles += batch.count * ((prototypes[type].count() + firNeedles[form].count()) / 3);
                 var v = batch.values;
-                for (int i = 0; i < batch.count * 6; i += 6) {
-                    double scale = v.get(i + 3);
-                    double dx = eye.x() - v.get(i), dy = eye.y() - v.get(i + 1) - 8 * scale, dz = eye.z() - v.get(i + 2);
-                    double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    if (FirCrown.inTransition(16 * scale * focal * branchScale, distance, dy, overhead)) draws.transitions++;
+                for (int j = 0; j < batch.rangeEnds; j += 2) {
+                    for (int i = batch.selected[j] * 6; i < batch.selected[j + 1] * 6; i += 6) {
+                        double scale = v.get(i + 3);
+                        double dx = eye.x() - v.get(i), dy = eye.y() - v.get(i + 1) - 8 * scale, dz = eye.z() - v.get(i + 2);
+                        double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                        if (FirCrown.inTransition(16 * scale * focal * branchScale, distance, dy, overhead)) draws.transitions++;
+                    }
                 }
             }
         }
     }
 
+    private boolean hiddenCards(Cell cell, boolean reflected) {
+        if (hidden(cell, reflected)) return true;
+        if (!reflected) return false;
+        int revision = basin.revision();
+        if (revision == 0) return false;
+        // Like the visible-prefix cache, this depends on the eye but not its heading.
+        if (Math.abs(cell.reflectionRevision) != revision) {
+            cell.reflectionRevision = basin.reflectedCanopyHidden(cell.bounds, cell.maxTreeHeight)
+                    ? -revision : revision;
+        }
+        return cell.reflectionRevision < 0;
+    }
+
+    // A wholly on-screen block can still contain a hidden stand between two visible
+    // ones. Only use an immutable prefix if it has no holes. Turning in place reuses
+    // this decision until the terrain horizon changes, separately for each eye.
+    private int visiblePrefix(Batches view, Cell block, boolean reflected) {
+        int revision = basin.revision();
+        if (revision == 0) return block.count;
+        int slot = block.visibilitySlot - cells.size();
+        if (view.prefixRevision[slot] == revision) return view.visiblePrefix[slot];
+        int count = 0;
+        boolean gap = false;
+        for (Cell stand : block.stands) {
+            if (hiddenCards(stand, reflected)) {
+                gap = true;
+            } else if (gap) {
+                count = -1;
+                break;
+            } else count += stand.count;
+        }
+        view.prefixRevision[slot] = revision;
+        view.visiblePrefix[slot] = count;
+        return count;
+    }
+
+    /**
+     * Select the outer canopy for the actual scene or bank capture, before opening its pass.
+     * The placement cache spans several camera poses. Its padded lens must never decide
+     * whether a whole 640 m instance buffer can be submitted at the current angle.
+     */
+    private void prepareCards(Camera camera, boolean reflected) {
+        var v = views[reflected ? 1 : 0];
+        v.outerCards.values.clear();
+        v.staticCount = 0;
+        int screened = 0;
+        boolean repack = v.screenedRevision != basin.revision();
+        if (trees && !v.submerged) {
+            var eye = camera.position();
+            float eyeY = reflected ? -eye.y() : eye.y();
+            float treeFocal = v.focal * Math.min(1, v.branchScale) * 1.013f;
+            for (int i = 0; i < v.orderedCanopy.size(); i++) {
+                Cell block = v.orderedCanopy.get(i);
+                if (!visibleCardSize(block.bounds, eye.x(), eyeY, eye.z(), block.maxTreeHeight, treeFocal)) continue;
+                int active = frustum.intersectingPlanes(block.bounds, FrustumCuller3D.ALL_PLANES);
+                if (active < 0 || hiddenCards(block, reflected)) continue;
+                int candidates = blockers == 0 ? 0 : basin.structures.faces.intersectingOccluders(block.bounds, blockers);
+                if (candidates < 0) continue;
+                boolean split = v.liveCanopyRadius > 0
+                        && !Backdrop.distant(block.bounds, v.canopyX, v.canopyZ, v.liveCanopyRadius);
+                if (!split && active == 0 && candidates == 0) {
+                    int count = visiblePrefix(v, block, reflected);
+                    if (count > 0) {
+                        v.staticBlocks[v.staticCount] = block;
+                        v.staticCards[v.staticCount++] = count;
+                    }
+                    if (count < 0) {
+                        if (v.screenedBlocks[screened] != block) repack = true;
+                        v.screenedBlocks[screened++] = block;
+                    }
+                    continue;
+                }
+                // Only boundary blocks depend on the exact angle of the camera.
+                for (Cell stand : block.stands) {
+                    if (split && !Backdrop.distant(stand.bounds, v.canopyX, v.canopyZ, v.liveCanopyRadius)) continue;
+                    int planes = frustum.intersectingPlanes(stand.bounds, active);
+                    if (planes < 0 || hiddenCards(stand, reflected)) continue;
+                    if (candidates != 0 && basin.structures.faces.intersectingOccluders(stand.bounds, candidates) < 0) continue;
+                    float[] poses = stand.transforms;
+                    if (planes == 0) {
+                        v.outerCards.add(poses, 0, poses.length);
+                        continue;
+                    }
+                    int start = 0;
+                    for (int j = 0; j < poses.length; j += 6) {
+                        double scale = poses[j + 3];
+                        // The impostor can tilt towards a high camera. Enclose all
+                        // atlas orientations, including the wind margin.
+                        if (frustum.outsidePlanes(poses[j], poses[j + 1] + 8 * scale, poses[j + 2], 11 * scale + .1, planes) == 0)
+                            continue;
+                        if (start < j) v.outerCards.add(poses, start, j - start);
+                        start = j + 6;
+                    }
+                    if (start < poses.length) v.outerCards.add(poses, start, poses.length - start);
+                }
+            }
+        }
+        v.outerCards.upload();
+        // Keep the interrupted blocks separate from the moving frustum edge. Most turns
+        // can keep their instance buffer, even when individual edge cards change.
+        if (repack || screened != v.screenedCount) {
+            v.screenedCards.values.clear();
+            for (int i = 0; i < screened; i++) {
+                for (Cell stand : v.screenedBlocks[i].stands) {
+                    if (hiddenCards(stand, reflected)) continue;
+                    v.screenedCards.add(stand.transforms, 0, stand.transforms.length);
+                }
+            }
+            v.screenedCards.upload();
+            v.screenedCount = screened;
+            v.screenedRevision = basin.revision();
+        }
+    }
+
     /** Optionally count instanced draws before per-vertex fade and depth rejection. */
-    public void drawCards(RenderPass pass, Camera camera, boolean reflected, int layer, FirDraws draws) {
-        updateFrustum(camera, reflected);
+    public void drawCards(RenderPass pass, boolean reflected, int layer, FirDraws draws) {
         var v = views[reflected ? 1 : 0];
         if (layer <= 0) {
             v.liveCards.draw(pass);
@@ -1662,28 +1956,15 @@ public final class ForestStands implements Disposable {
         }
         v.outerCards.draw(pass);
         if (draws != null) draws.cardBatch(v.outerCards.count);
+        v.screenedCards.draw(pass);
+        if (draws != null) draws.cardBatch(v.screenedCards.count);
+        if (v.staticCount == 0) return;
         var crown = prototypes[FAR_FIR];
         pass.setVertexBuffer(crown.vertices());
         pass.setIndexBuffer(crown.indices());
-        var eye = camera.position();
-        float eyeY = reflected ? -eye.y() : eye.y();
-        // Keep the focal change allowed while a reflected batch is deferred.
-        // Extra branch detail only affects the near blend. Preserve the same horizon.
-        float treeFocal = v.focal * Math.min(1, v.branchScale) * 1.013f;
-        for (Cell block : v.orderedCanopy) {
-            if (!visibleCardSize(block.bounds, eye.x(), eyeY, eye.z(), block.maxTreeHeight, treeFocal)) continue;
-            if (v.splitCards(block, reflected)) continue;
-            if (!frustum.isVisible(block.bounds, null) || hidden(block, reflected)) continue;
-            // The immutable stream is ordered from the inlet outwards. Trim the
-            // tail at stand boundaries without uploading poses or splitting draws.
-            int count = block.count;
-            for (int i = block.stands.length - 1; i >= 0; i--) {
-                Cell stand = block.stands[i];
-                if (frustum.isVisible(stand.bounds, null) && !hidden(stand, reflected)) break;
-                count -= stand.count;
-            }
-            if (count == 0) continue;
-            pass.setVertexBuffer(1, block.instances);
+        for (int i = 0; i < v.staticCount; i++) {
+            pass.setVertexBuffer(1, v.staticBlocks[i].instances);
+            int count = v.staticCards[i];
             pass.drawIndexed(crown.count(), count, 0, 0, 0);
             if (draws != null) draws.cardBatch(count);
         }

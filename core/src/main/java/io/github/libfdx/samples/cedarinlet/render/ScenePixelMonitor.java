@@ -1,10 +1,18 @@
 package io.github.libfdx.samples.cedarinlet.render;
 
-import io.github.libfdx.core.FdxFuture;
-import io.github.libfdx.core.Logger;
-import io.github.libfdx.graphics.*;
+import io.github.libfdx.core.concurrent.FdxFuture;
+import io.github.libfdx.core.logging.Logger;
+import io.github.libfdx.graphics.GraphicsDevice;
+import io.github.libfdx.graphics.GraphicsFrame;
+import io.github.libfdx.graphics.pass.LoadOp;
+import io.github.libfdx.graphics.pass.RenderPassDescriptor;
+import io.github.libfdx.graphics.pass.StoreOp;
+import io.github.libfdx.graphics.pipeline.RenderPipeline;
+import io.github.libfdx.graphics.pipeline.RenderPipelineDescriptor;
 import io.github.libfdx.graphics.shader.ShaderModule;
 import io.github.libfdx.graphics.shader.ShaderModuleDescriptor;
+import io.github.libfdx.graphics.texture.Texture;
+import io.github.libfdx.graphics.texture.TextureFormat;
 import java.nio.ByteBuffer;
 
 /** Low-rate check of the actual scene and post-process textures. Never waits for a readback. */

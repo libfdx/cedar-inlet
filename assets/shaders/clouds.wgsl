@@ -15,7 +15,14 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) coord:vec2f };
     if(weather.right.w>.5){
         let tile=uv*CLOUD_TILES;
         let segment=floor(tile.x)+CLOUD_TILES.x*floor(tile.y);
+        let ndc=(fract(tile)-.5)*vec2f(2.,2.*weather.source.y);
+        let ray=normalize(weather.forward.xyz+ndc.x*weather.right.xyz+ndc.y*weather.up.xyz);
+        let morning=weather.source.x>.25;
         if(weather.source.z>1.5){
+            // Empty rays have an identity prefix in all eight tiles. Write it
+            // explicitly so temporal reprojection never filters a previous sky.
+            let hit=cloudInterval(weather.eyeTime.y,ray.y,morning);
+            if(hit.x>=min(hit.y,CLOUD_RANGE)){return vec4f(0.,0.,0.,1.);}
             // Prefix of the depth segments, in front-to-back order. Integer
             // coordinates keep adjacent tiles isolated in both eye charts.
             let size=vec2f(weather.right.w,weather.up.w);
@@ -28,9 +35,6 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) coord:vec2f };
             }
             return bank;
         }
-        let ndc=(fract(tile)-.5)*vec2f(2.,2.*weather.source.y);
-        let ray=normalize(weather.forward.xyz+ndc.x*weather.right.xyz+ndc.y*weather.up.xyz);
-        let morning=weather.source.x>.25;
         let bank=traceCloud(weather.eyeTime.xyz,ray,segment,weather.eyeTime.w,normalize(weather.sun.xyz),
                 morning,weather.source.w,weather.controls.xyz,weather.forward.w>.5);
         // Linear, premultiplied in-scatter keeps filtering consistent across
