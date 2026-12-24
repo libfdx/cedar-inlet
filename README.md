@@ -128,8 +128,8 @@ To start the tour automatically after loading, open the [WebGL benchmark](https:
 To serve these links locally, run one of the following tasks and open the URL it prints.
 
 ```shell
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_js_webgl_benchmark_run
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_js_webgpu_benchmark_run
+./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgl_benchmark_run
+./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgpu_benchmark_run
 ```
 
 | Tour time | What to look for |
@@ -224,8 +224,8 @@ The [canoe](art/models/canoe/canoe.blend) and [paddle](art/models/paddle/paddle.
 ./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_gl_run
 ./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_vulkan_run
 ./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_wgpu_run
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_js_webgl_run
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_js_webgpu_run
+./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgl_run
+./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgpu_run
 ```
 
 The three desktop tasks select OpenGL, Vulkan and native WebGPU respectively. The window title identifies the active selection. They use separate runtime dependencies. The WebGPU task uses the desktop FFM provider. They request uncapped rendering with VSync off. The driver or compositor may still limit presentation. On desktop the adaptive settings use an 8.33 ms frame budget. The browser allows for the display refresh interval.

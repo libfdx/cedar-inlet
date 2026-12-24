@@ -6,13 +6,14 @@ import org.teavm.interop.AsyncCallback;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
 import org.teavm.jso.JSObject;
-import org.teavm.platform.Platform;
+import org.teavm.runtime.Fiber;
 
 /** Suspend only the builder. Animation frames and asset callbacks keep their application thread. */
 final class WebOpeningScheduler implements OpeningBudget.Scheduler {
     @Override
     public void start(Runnable task) {
-        Platform.startThread(task::run);
+        // A separate Java thread would lose ownership of the application's assets.
+        Fiber.start(task::run, true);
     }
 
     @Override

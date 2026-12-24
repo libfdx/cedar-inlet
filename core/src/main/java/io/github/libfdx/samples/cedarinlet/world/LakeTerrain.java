@@ -669,7 +669,7 @@ public final class LakeTerrain implements RippleGrid.Bed {
     }
 
     // The fitted soil already holds the exact triangles. Re-evaluating the procedural
-    // coastline for every point of every frond is particularly expensive in JavaScript.
+    // coastline for every point of every frond is expensive during loading.
     double islandHeight(double x, double z) {
         if (islandSoil != null) {
             double y = islandSoil.height(x, z);

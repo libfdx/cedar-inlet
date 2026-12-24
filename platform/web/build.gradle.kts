@@ -12,14 +12,14 @@ dependencies {
     implementation(project(":libfdx:extensions:graphics:gl:platform:web"))
     implementation(project(":libfdx:extensions:graphics:wgpu:platform:web"))
     implementation(libs.teavm.jso)
-    implementation(libs.teavm.platform)
     implementation(libs.teavm.interop)
+    compileOnly(libs.teavm.core)
 }
 
 libfdx {
     assets(sampleRoot.dir("assets"))
 
-    js {
+    web {
         mainClass.set("io.github.libfdx.samples.cedarinlet.web.CedarInletWebLauncher")
         htmlTitle.set("Cedar Inlet")
         canvasId.set("libfdx-canvas")
