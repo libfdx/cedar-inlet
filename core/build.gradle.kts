@@ -16,7 +16,12 @@ dependencies {
     implementation(project(":libfdx:framework:g3d"))
     implementation(project(":libfdx:framework:ui-kit"))
     implementation(project(":libfdx:extensions:graphics:effects"))
+    implementation(project(":libfdx:extensions:graphics:impostors"))
+    implementation(project(":libfdx:extensions:graphics:planar-reflections"))
+    implementation(project(":libfdx:extensions:graphics:terrain"))
+    implementation(project(":libfdx:extensions:graphics:visibility"))
     implementation(project(":libfdx:extensions:graphics:water"))
+    implementation(project(":libfdx:extensions:graphics:wind"))
     testImplementation(libs.junit)
     testRuntimeOnly(libs.junit.launcher)
 }

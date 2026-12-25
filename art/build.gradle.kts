@@ -20,11 +20,14 @@ dependencies {
     }
     implementation(project(":libfdx:framework:g3d"))
     implementation(project(":libfdx:extensions:graphics:effects"))
+    implementation(project(":libfdx:extensions:graphics:terrain"))
+    implementation(project(":libfdx:extensions:graphics:visibility"))
     implementation(project(":libfdx:extensions:graphics:water"))
+    implementation(project(":libfdx:extensions:graphics:wind"))
     implementation(project(":libfdx:tools:shader"))
     implementation(project(":libfdx:tools:impostor"))
     implementation(project(":libfdx:backends:desktop"))
-    runtimeOnly(project(":libfdx:extensions:graphics:gl:platform:desktop"))
+    runtimeOnly(project(":libfdx:framework:providers:graphics:gl:platform:desktop"))
 }
 
 // These tools read source files directly. Do not feed the generated resources back into

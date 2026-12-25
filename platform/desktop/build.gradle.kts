@@ -17,10 +17,10 @@ dependencies {
     implementation(project("$sampleProjectPath:core"))
     implementation(project(":libfdx:framework:g3d"))
     implementation(project(":libfdx:backends:desktop"))
-    implementation(project(":libfdx:extensions:graphics:wgpu:core"))
-    glRuntime(project(":libfdx:extensions:graphics:gl:platform:desktop"))
-    vulkanRuntime(project(":libfdx:extensions:graphics:vulkan:platform:desktop"))
-    webGpuRuntime(project(":libfdx:extensions:graphics:wgpu:platform:desktop_ffm"))
+    implementation(project(":libfdx:framework:providers:graphics:wgpu:core"))
+    glRuntime(project(":libfdx:framework:providers:graphics:gl:platform:desktop"))
+    vulkanRuntime(project(":libfdx:framework:providers:graphics:vulkan:platform:desktop"))
+    webGpuRuntime(project(":libfdx:framework:providers:graphics:wgpu:platform:desktop_ffm"))
 }
 
 libfdx {
