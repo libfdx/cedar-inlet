@@ -20,14 +20,20 @@ jobs:
       github.event.workflow_run.head_sha == github.sha
     runs-on: ubuntu-latest
     steps:
+      - name: Create a short-lived token for the website
+        id: website
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.PAGES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PAGES_APP_PRIVATE_KEY }}
+          owner: libfdx
+          repositories: libfdx.github.io
+          permission-actions: write
+
       - name: Request the libFDX website build and deployment
         env:
-          GH_TOKEN: ${{ secrets.PAGES_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ steps.website.outputs.token }}
         run: |
-          if [[ -z "$GH_TOKEN" ]]; then
-            echo '::error::Set PAGES_DISPATCH_TOKEN in libfdx/fdx-playground with Actions write access to libfdx/libfdx.github.io, then rerun this job.'
-            exit 1
-          fi
           # Pages selects the latest successful master build when it starts.
           url=$(gh workflow run pages.yml --repo libfdx/libfdx.github.io --ref master --json <<< '{}')
           printf 'Requested [Pages build and deployment](%s) after `%s`.\n' \

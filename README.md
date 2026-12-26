@@ -49,6 +49,10 @@ published libFDX version and deploys it to `/samples/<category>/<name>/`.
 A new libFDX publication also rebuilds the examples.
 
 The [live commit](https://libfdx.github.io/last-verified-playground.txt)
-identifies the deployed playground revision. If dispatch fails, check that
-the `PAGES_DISPATCH_TOKEN` Actions secret in this repository has Actions
-write permission on `libfdx/libfdx.github.io`, then rerun **Request Pages**.
+identifies the deployed playground revision.
+
+The dispatch job uses a private GitHub App installed only on
+`libfdx/libfdx.github.io` with Actions write permission. It creates a short-lived
+token after the build passes. To rotate the app key, update the
+`PAGES_APP_PRIVATE_KEY` Actions secret in this repository. The
+`PAGES_APP_CLIENT_ID` repository variable identifies the app.
