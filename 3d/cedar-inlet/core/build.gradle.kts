@@ -28,12 +28,12 @@ dependencies {
 
 tasks.processResources {
     from(layout.projectDirectory.dir("../assets"))
-    mustRunAfter(":art:exportModels", ":art:exportDriftwood", ":art:exportWarehouse",
-        ":art:bakeShoreStones", ":art:bakeBasinCover", ":art:bakeMeadowGrass", ":art:bakeFirImpostors",
-        ":art:bakeSurfaceWear", ":art:bakePrintedFittings", ":art:bakeWindowGlass", ":art:bakeWindowViews",
-        ":art:bakeWarehouse", ":art:bakePorchLight", ":art:bakeHeadwall",
-        ":art:bakeSurfaceHeights", ":art:bakeShoreDeposits", ":art:bakeWindRipples", ":art:bakeCloudVolume",
-        ":art:bakeShoreShaders")
+    mustRunAfter(":3d:cedar-inlet:art:exportModels", ":3d:cedar-inlet:art:exportDriftwood", ":3d:cedar-inlet:art:exportWarehouse",
+        ":3d:cedar-inlet:art:bakeShoreStones", ":3d:cedar-inlet:art:bakeBasinCover", ":3d:cedar-inlet:art:bakeMeadowGrass", ":3d:cedar-inlet:art:bakeFirImpostors",
+        ":3d:cedar-inlet:art:bakeSurfaceWear", ":3d:cedar-inlet:art:bakePrintedFittings", ":3d:cedar-inlet:art:bakeWindowGlass", ":3d:cedar-inlet:art:bakeWindowViews",
+        ":3d:cedar-inlet:art:bakeWarehouse", ":3d:cedar-inlet:art:bakePorchLight", ":3d:cedar-inlet:art:bakeHeadwall",
+        ":3d:cedar-inlet:art:bakeSurfaceHeights", ":3d:cedar-inlet:art:bakeShoreDeposits", ":3d:cedar-inlet:art:bakeWindRipples", ":3d:cedar-inlet:art:bakeCloudVolume",
+        ":3d:cedar-inlet:art:bakeShoreShaders")
 }
 
 tasks.test {

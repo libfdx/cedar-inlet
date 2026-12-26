@@ -14,7 +14,7 @@ val assets = sampleRoot.dir("assets")
 dependencies {
     // The shader baker reads the asset directory directly. Packaging the
     // sample's resources on its classpath would copy the previous bake.
-    implementation(project(":core")) {
+    implementation(project(":3d:cedar-inlet:core")) {
         attributes { attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.CLASSES)) }
     }
     implementation(libs.libfdx.g3d)

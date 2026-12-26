@@ -43,9 +43,9 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "cedar-inlet"
+rootProject.name = "fdx-playground"
 
-include(":core")
-include(":art")
-include(":platform:desktop")
-include(":platform:web")
+include(":3d:cedar-inlet:core")
+include(":3d:cedar-inlet:art")
+include(":3d:cedar-inlet:platform:desktop")
+include(":3d:cedar-inlet:platform:web")

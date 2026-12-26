@@ -29,7 +29,7 @@ drop attributes, change vertex order or separate the lighting from its charts.
 
 Save your edits in Blender, then run this from the repository root.
 
-    ./gradlew :art:bakeModels
+    ./gradlew :3d:cedar-inlet:art:bakeModels
 
 The task finds Blender via `BLENDER_PATH`, the Windows Steam installation or
 the system path. It exports the models and regenerates the building lighting,
@@ -42,19 +42,19 @@ For a smaller change, use the task for the affected output.
 
 | Change | Task from the repository root |
 | --- | --- |
-| Fixed meshes, paddler or animal animations | `./gradlew :art:exportModels` |
-| Cabin shell, front wall, porch rails, stairs or lantern position | `./gradlew :art:bakePorchLight` |
-| Building interiors, fixtures, collision or warehouse | `./gradlew :art:bakeWarehouse` |
-| Printed labels, book covers, clock dial and woven rug | `./gradlew :art:bakePrintedFittings` |
-| Fallen cedar | `./gradlew :art:exportDriftwood` |
-| Conifer geometry and the forest below it | `./gradlew :art:bakeForest` |
-| Foliage atlas only | `./gradlew :art:bakeFirImpostors` |
-| Compare the three generated foliage images with the shipped pixels without writing files | `./gradlew :art:verifyFirImpostors` |
-| [Window reflections](../README.md) of surrounding trees and mountain skyline | `./gradlew :art:bakeWindowViews` |
-| Rock geometry and dependent planting data | `./gradlew :art:bakeMeadowGrass` |
-| Landing or north shore terrain shape and topology | `./gradlew :art:bakeShoreChart` |
-| Geology colours or terrain, bark and rock material maps | `./gradlew :art:bakeShoreMaterials` |
-| Forest floor, including its displacement | `./gradlew :art:bakeForestFloor` |
+| Fixed meshes, paddler or animal animations | `./gradlew :3d:cedar-inlet:art:exportModels` |
+| Cabin shell, front wall, porch rails, stairs or lantern position | `./gradlew :3d:cedar-inlet:art:bakePorchLight` |
+| Building interiors, fixtures, collision or warehouse | `./gradlew :3d:cedar-inlet:art:bakeWarehouse` |
+| Printed labels, book covers, clock dial and woven rug | `./gradlew :3d:cedar-inlet:art:bakePrintedFittings` |
+| Fallen cedar | `./gradlew :3d:cedar-inlet:art:exportDriftwood` |
+| Conifer geometry and the forest below it | `./gradlew :3d:cedar-inlet:art:bakeForest` |
+| Foliage atlas only | `./gradlew :3d:cedar-inlet:art:bakeFirImpostors` |
+| Compare the three generated foliage images with the shipped pixels without writing files | `./gradlew :3d:cedar-inlet:art:verifyFirImpostors` |
+| [Window reflections](../README.md) of surrounding trees and mountain skyline | `./gradlew :3d:cedar-inlet:art:bakeWindowViews` |
+| Rock geometry and dependent planting data | `./gradlew :3d:cedar-inlet:art:bakeMeadowGrass` |
+| Landing or north shore terrain shape and topology | `./gradlew :3d:cedar-inlet:art:bakeShoreChart` |
+| Geology colours or terrain, bark and rock material maps | `./gradlew :3d:cedar-inlet:art:bakeShoreMaterials` |
+| Forest floor, including its displacement | `./gradlew :3d:cedar-inlet:art:bakeForestFloor` |
 
 The [warehouse](models/warehouse/warehouse.blend) links the furnished
 [cabin](models/cabin/cabin.blend) collections. Edit them in the cabin file.

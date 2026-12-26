@@ -1,4 +1,4 @@
-name: Cedar Inlet
+name: FDX Playground
 
 on:
   push:
@@ -21,19 +21,11 @@ jobs:
           distribution: temurin
           java-version: 25
 
-      - name: Test the game and compile the asset tools and launchers
-        run: ./gradlew :check
-
-      - name: Build the shared WebGL and WebGPU app
-        run: |
-          ./gradlew :platform:web:libfdx_web_webgl_build
-          cd platform/web/build/dist/web/webapp
-          test -s index.html
-          test -s app.wasm
-          test -s assets/structures/warehouse.glb
+      - name: Test examples, compile launchers and stage browser builds
+        run: ./gradlew :check :stage_pages
 
       - uses: actions/upload-artifact@v7
         with:
-          name: cedar-inlet-web
-          path: platform/web/build/dist/web/webapp
+          name: fdx-playground-web
+          path: build/pages/samples
           if-no-files-found: error

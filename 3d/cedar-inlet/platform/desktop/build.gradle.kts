@@ -12,7 +12,7 @@ val webGpuRuntime = configurations.create("wgpuRuntimeClasspath") {
 }
 
 dependencies {
-    implementation(project(":core"))
+    implementation(project(":3d:cedar-inlet:core"))
     implementation(libs.libfdx.g3d)
     implementation(libs.libfdx.backendDesktop)
     implementation(libs.libfdx.wgpuCore)
@@ -71,7 +71,7 @@ libfdx {
 fun forwardArtTask(name: String) {
     tasks.register(name) {
         description = "Forward to the Cedar Inlet art project."
-        dependsOn(":art:$name")
+        dependsOn(":3d:cedar-inlet:art:$name")
     }
 }
 

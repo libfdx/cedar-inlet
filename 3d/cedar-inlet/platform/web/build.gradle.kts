@@ -5,7 +5,7 @@ plugins {
 val sampleRoot = layout.projectDirectory.dir("../..")
 
 dependencies {
-    implementation(project(":core"))
+    implementation(project(":3d:cedar-inlet:core"))
     implementation(libs.libfdx.backendWeb)
     implementation(libs.libfdx.glWeb)
     implementation(libs.libfdx.wgpuWeb)
