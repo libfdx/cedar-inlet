@@ -1,0 +1,33 @@
+[versions]
+junit = "5.13.4"
+teavm = "0.17.1"
+
+[libraries]
+libfdx-application = { module = "io.github.libfdx:application", version.ref = "libfdx" }
+libfdx-g3d = { module = "io.github.libfdx:g3d", version.ref = "libfdx" }
+libfdx-uiKit = { module = "io.github.libfdx:ui_kit", version.ref = "libfdx" }
+libfdx-graphicsEffects = { module = "io.github.libfdx:graphics_effects", version.ref = "libfdx" }
+libfdx-graphicsImpostors = { module = "io.github.libfdx:graphics_impostors", version.ref = "libfdx" }
+libfdx-graphicsPlanarReflections = { module = "io.github.libfdx:graphics_planar_reflections", version.ref = "libfdx" }
+libfdx-graphicsTerrain = { module = "io.github.libfdx:graphics_terrain", version.ref = "libfdx" }
+libfdx-graphicsVisibility = { module = "io.github.libfdx:graphics_visibility", version.ref = "libfdx" }
+libfdx-graphicsWater = { module = "io.github.libfdx:graphics_water", version.ref = "libfdx" }
+libfdx-graphicsWind = { module = "io.github.libfdx:graphics_wind", version.ref = "libfdx" }
+
+libfdx-backendDesktop = { module = "io.github.libfdx:backend_desktop", version.ref = "libfdx" }
+libfdx-backendWeb = { module = "io.github.libfdx:backend_web", version.ref = "libfdx" }
+libfdx-glDesktop = { module = "io.github.libfdx:gl_desktop", version.ref = "libfdx" }
+libfdx-glWeb = { module = "io.github.libfdx:gl_web", version.ref = "libfdx" }
+libfdx-vulkanDesktop = { module = "io.github.libfdx:vulkan_desktop", version.ref = "libfdx" }
+libfdx-wgpuCore = { module = "io.github.libfdx:wgpu_core", version.ref = "libfdx" }
+libfdx-wgpuDesktopFfm = { module = "io.github.libfdx:wgpu_desktop_ffm", version.ref = "libfdx" }
+libfdx-wgpuWeb = { module = "io.github.libfdx:wgpu_web", version.ref = "libfdx" }
+
+libfdx-toolsImpostor = { module = "io.github.libfdx:tools_impostor", version.ref = "libfdx" }
+libfdx-toolsShader = { module = "io.github.libfdx:tools_shader", version.ref = "libfdx" }
+
+junit = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+junit-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+teavm-core = { module = "org.teavm:teavm-core", version.ref = "teavm" }
+teavm-interop = { module = "org.teavm:teavm-interop", version.ref = "teavm" }
+teavm-jso = { module = "org.teavm:teavm-jso", version.ref = "teavm" }

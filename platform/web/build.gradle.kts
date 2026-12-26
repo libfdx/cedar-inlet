@@ -2,15 +2,13 @@ plugins {
     id("io.github.libfdx")
 }
 
-val sampleProjectPath = project.path.substringBefore(":platform:")
-
 val sampleRoot = layout.projectDirectory.dir("../..")
 
 dependencies {
-    implementation(project("$sampleProjectPath:core"))
-    implementation(project(":libfdx:backends:web"))
-    implementation(project(":libfdx:framework:providers:graphics:gl:platform:web"))
-    implementation(project(":libfdx:framework:providers:graphics:wgpu:platform:web"))
+    implementation(project(":core"))
+    implementation(libs.libfdx.backendWeb)
+    implementation(libs.libfdx.glWeb)
+    implementation(libs.libfdx.wgpuWeb)
     implementation(libs.teavm.jso)
     implementation(libs.teavm.interop)
     compileOnly(libs.teavm.core)

@@ -10,24 +10,23 @@ java {
 val sampleRoot = layout.projectDirectory.dir("..")
 val art = layout.projectDirectory
 val assets = sampleRoot.dir("assets")
-val samplePath = project.path.substringBeforeLast(':')
 
 dependencies {
     // The shader baker reads the asset directory directly. Packaging the
     // sample's resources on its classpath would copy the previous bake.
-    implementation(project("$samplePath:core")) {
+    implementation(project(":core")) {
         attributes { attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.CLASSES)) }
     }
-    implementation(project(":libfdx:framework:g3d"))
-    implementation(project(":libfdx:extensions:graphics:effects"))
-    implementation(project(":libfdx:extensions:graphics:terrain"))
-    implementation(project(":libfdx:extensions:graphics:visibility"))
-    implementation(project(":libfdx:extensions:graphics:water"))
-    implementation(project(":libfdx:extensions:graphics:wind"))
-    implementation(project(":libfdx:tools:shader"))
-    implementation(project(":libfdx:tools:impostor"))
-    implementation(project(":libfdx:backends:desktop"))
-    runtimeOnly(project(":libfdx:framework:providers:graphics:gl:platform:desktop"))
+    implementation(libs.libfdx.g3d)
+    implementation(libs.libfdx.graphicsEffects)
+    implementation(libs.libfdx.graphicsTerrain)
+    implementation(libs.libfdx.graphicsVisibility)
+    implementation(libs.libfdx.graphicsWater)
+    implementation(libs.libfdx.graphicsWind)
+    implementation(libs.libfdx.toolsShader)
+    implementation(libs.libfdx.toolsImpostor)
+    implementation(libs.libfdx.backendDesktop)
+    runtimeOnly(libs.libfdx.glDesktop)
 }
 
 // These tools read source files directly. Do not feed the generated resources back into

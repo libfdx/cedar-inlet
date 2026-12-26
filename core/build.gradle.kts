@@ -12,32 +12,28 @@ base {
 }
 
 dependencies {
-    api(project(":libfdx:framework:application"))
-    implementation(project(":libfdx:framework:g3d"))
-    implementation(project(":libfdx:framework:ui-kit"))
-    implementation(project(":libfdx:extensions:graphics:effects"))
-    implementation(project(":libfdx:extensions:graphics:impostors"))
-    implementation(project(":libfdx:extensions:graphics:planar-reflections"))
-    implementation(project(":libfdx:extensions:graphics:terrain"))
-    implementation(project(":libfdx:extensions:graphics:visibility"))
-    implementation(project(":libfdx:extensions:graphics:water"))
-    implementation(project(":libfdx:extensions:graphics:wind"))
+    api(libs.libfdx.application)
+    implementation(libs.libfdx.g3d)
+    implementation(libs.libfdx.uiKit)
+    implementation(libs.libfdx.graphicsEffects)
+    implementation(libs.libfdx.graphicsImpostors)
+    implementation(libs.libfdx.graphicsPlanarReflections)
+    implementation(libs.libfdx.graphicsTerrain)
+    implementation(libs.libfdx.graphicsVisibility)
+    implementation(libs.libfdx.graphicsWater)
+    implementation(libs.libfdx.graphicsWind)
     testImplementation(libs.junit)
     testRuntimeOnly(libs.junit.launcher)
 }
 
 tasks.processResources {
     from(layout.projectDirectory.dir("../assets"))
-    // Only a checkout can combine a bake and a launch in one invocation.
-    val art = "${project.path.substringBeforeLast(':')}:art"
-    if (project.findProject(art) != null) {
-        mustRunAfter("$art:exportModels", "$art:exportDriftwood", "$art:exportWarehouse",
-            "$art:bakeShoreStones", "$art:bakeBasinCover", "$art:bakeMeadowGrass", "$art:bakeFirImpostors",
-            "$art:bakeSurfaceWear", "$art:bakePrintedFittings", "$art:bakeWindowGlass", "$art:bakeWindowViews",
-            "$art:bakeWarehouse", "$art:bakePorchLight", "$art:bakeHeadwall",
-            "$art:bakeSurfaceHeights", "$art:bakeShoreDeposits", "$art:bakeWindRipples", "$art:bakeCloudVolume",
-            "$art:bakeShoreShaders")
-    }
+    mustRunAfter(":art:exportModels", ":art:exportDriftwood", ":art:exportWarehouse",
+        ":art:bakeShoreStones", ":art:bakeBasinCover", ":art:bakeMeadowGrass", ":art:bakeFirImpostors",
+        ":art:bakeSurfaceWear", ":art:bakePrintedFittings", ":art:bakeWindowGlass", ":art:bakeWindowViews",
+        ":art:bakeWarehouse", ":art:bakePorchLight", ":art:bakeHeadwall",
+        ":art:bakeSurfaceHeights", ":art:bakeShoreDeposits", ":art:bakeWindRipples", ":art:bakeCloudVolume",
+        ":art:bakeShoreShaders")
 }
 
 tasks.test {

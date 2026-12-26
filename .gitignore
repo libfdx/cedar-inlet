@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+build/
+out/
+.idea/
+*.iml
+*.hprof
+*.log
+*.blend[0-9]*
+.DS_Store
+Thumbs.db
+local.properties
+/.agents/
+/.plan/
+/.performance/

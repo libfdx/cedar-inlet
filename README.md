@@ -1,5 +1,36 @@
 # Cedar Inlet
 
+Cedar Inlet is a 3D [libFDX](https://github.com/libfdx/libfdx) demo for desktop and web.
+[Play Cedar Inlet in your browser](https://libfdx.github.io/samples/3d/cedar-inlet/).
+
+## Run locally
+
+Use JDK 25 and the Gradle wrapper in this repository. The game loads the
+finished models, textures and shaders from [assets](assets/). You only need
+Blender to edit and export the [source art](art/README.md).
+
+From the repository root, run one of the following commands. In Windows
+PowerShell, use `.\gradlew.bat` in place of `./gradlew`.
+
+```shell
+./gradlew :platform:desktop:libfdx_desktop_jvm_gl_run
+./gradlew :platform:desktop:libfdx_desktop_jvm_vulkan_run
+./gradlew :platform:desktop:libfdx_desktop_jvm_wgpu_run
+./gradlew :platform:web:libfdx_web_webgl_run
+./gradlew :platform:web:libfdx_web_webgpu_run
+```
+
+The three desktop tasks select OpenGL, Vulkan and native WebGPU respectively. The window title identifies the active selection. They use separate runtime dependencies. The WebGPU task uses the desktop FFM provider. They request uncapped rendering with VSync off. The driver or compositor may still limit presentation. On desktop the adaptive settings use an 8.33 ms frame budget. The browser allows for the display refresh interval.
+
+Run `./gradlew :core:test` to check the game logic and assets.
+
+The `libfdxVersion` property in [gradle.properties](gradle.properties) pins
+the libFDX libraries and Gradle plugin to the same published version.
+To upgrade both, change that one property. A development snapshot uses the
+first seven characters of the libFDX commit followed by `-SNAPSHOT`.
+
+## Explore the lake
+
 Walk through the lakeside freight house, follow the dirt track to the dock or paddle a five-metre canoe to the forested point. Choose **Play**, then open the top-right menu and select **Walk** to face the open freight doors. Hold **W** to follow the rails. Turn right at **01 Dispatch** and walk through the office, pump room and service bay. The side doors lead back to the rails. Turn towards the entrance for afternoon light through the arched windows.
 
 Choose **Sand beach** or **Snowy inlet** in the in-game menu to go ashore across the lake. Follow the strand to the rocky headland, or walk along the snowy channel. Press **F** for free flight. Over the lake, hold **Q** to dive and **E** to surface. Press **F** again to return or **X** to land. Both destinations share the lake with the dock. **Snowy inlet** sets winter across the basin, including the route back to the dock. **Sand beach** restores summer. Moving between the two locations keeps your chosen light. You can also paddle into the channel.
@@ -13,8 +44,6 @@ Select **Morning**, **Afternoon** or **Night** in the in-game menu. These set th
 Open **Settings → Graphics → Sun & clouds** to move the light. Select **Back** to return to Graphics. Azimuth turns clockwise from north and elevation sets its height above the horizon. The same controls move the moon at night. **Cloud cover** thins the whole cloud layer. Set it to zero for clear skies. **Clear around sun** opens a feathered gap with the chosen angular radius and lets direct light through. Leave cloud cover high to keep clouds elsewhere in the sky. **Reset** restores the current preset direction, full cloud cover and no gap.
 
 These adjustments last for the session. Choosing a time of day restores its light direction and preserves the cloud controls. With shadows and indirect lighting enabled, sunlight bouncing off surfaces inside both buildings follows the sliders. While dragging, direct light, building shadows and their diffuse bounce update immediately. The terrain shadow maps and cloud lighting refresh after the angle holds steady for 75 ms. Diffuse skylight, fixed fixtures and local reflection captures stay tied to the selected time of day.
-
-[Play Cedar Inlet in your browser](https://libfdx.github.io/samples/3d/cedar-inlet/).
 
 | Control | Action |
 | --- | --- |
@@ -55,10 +84,6 @@ On touchscreens, open **Settings → Controls** to change the joystick layout. T
 
 ## Freight house
 
-The project generator includes the finished models and textures in `assets/`.
-For links to files under `art/` and the Blender tasks below, use the
-[Cedar Inlet source checkout](https://github.com/libfdx/libfdx/tree/master/samples/3d/cedar-inlet).
-
 The [warehouse scene](art/models/warehouse/warehouse.blend) contains the 17.5 × 30.8 m hall, a 12 m wide west wing and an 8 × 10.3 m electrical room. It links the furnished interior from the [cabin scene](art/models/cabin/cabin.blend) for the combined lighting bake. Edit the cabin in its own file. The front sill is at (0, −20, 0) with Blender +Y pointing indoors. The importer aligns the interior with the separately exported cabin shell. Materials carry a `cedar_surface` value. Codes 40–42 rotate around the hinged jamb. Give each solid obstacle its own object with the `cedar_obstacle` property. The exporter uses its horizontal bounds for collision. Keep doorways and the aisle open when moving cargo.
 
 The glass pass fits the sash openings after opaque geometry has drawn. The cabin has intact panes. On the freight house, the side windows, arched fanlights, office windows and roof lantern carry weathered glass. From inside, the glass reflects the room. Outside, the reflection combines the moving sky and a shared mountain skyline. The porch ceiling and posts shelter the front window. The side windows of the cabin, the office facing the yard and the tall arched windows also pick up reflections of nearby trees. Dust gathers near the putty and the sill. Some industrial panes have hairline cracks or missing sections with chipped edges. When moving a frame in Blender, adjust the corresponding opening in `Warehouse.glazing` or `Boathouse.glazing`. Torn sheets of roofing remain open to the sky.
@@ -71,23 +96,23 @@ The freight crates use bevelled planks, two timber grain directions and fitted s
 
 To regenerate the shared interior mesh, collision footprints, lightmaps and probes after editing either building, run the following task. For shell changes, follow the [model export guide](art/README.md). It uses `BLENDER_PATH` if set, then checks the current user's Steam installation on Windows, then tries `blender` on the system path. The scene was authored with Blender 5.3.1. Playing the sample uses the bundled assets and requires no Blender installation.
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeWarehouse
+    ./gradlew :art:bakeWarehouse
 
 `bakeWarehouse` also regenerates `finish.png`. To rebuild just this seamless half-metre material sample after editing [FinishBaker](art/src/main/java/io/github/libfdx/samples/cedarinlet/art/FinishBaker.java), run
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeSurfaceWear
+    ./gradlew :art:bakeSurfaceWear
 
 Red and green encode surface slopes, blue stores patina and alpha records the remaining coating. The two buildings use the same texture with different responses for timber, enamel, metal and plaster.
 
 `bakeWarehouse` also rebuilds the [glass atlas](art/src/main/java/io/github/libfdx/samples/cedarinlet/art/WindowGlassBaker.java). To regenerate the 16 pane patterns and rain marks separately from the lighting bake, run
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeWindowGlass
+    ./gradlew :art:bakeWindowGlass
 
 The red, green and blue channels of `window-glass.png` store coverage of the remaining glass, bright facets and dark cut edges in linear space. Each pane gets a fixed pattern at mesh creation. Alpha carries dried rain marks across the full image. Keep the channels independent when generating mipmaps. The shader projects the back edge of a 4 mm sheet at close range and accounts for internal reflections and absorption along the refracted light path. The damage is visual and does not change collision or baked light transport.
 
 The [window view baker](art/src/main/java/io/github/libfdx/samples/cedarinlet/world/WindowViewBaker.java) projects individual branches and needle cutouts onto two or three depth planes per wall. The glass shader samples these layers along the reflection ray, using the current wind, snow and lighting. The layers approximate parallax over a limited range. They do not capture moving objects. After moving the building fronts, changing the planted forest or altering the basin skyline, rebuild the views with
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeWindowViews
+    ./gradlew :art:bakeWindowViews
 
 `exportWarehouse` runs just the Blender export. `bakeWarehouse` also runs [WarehouseLightBaker](art/src/main/java/io/github/libfdx/samples/cedarinlet/art/WarehouseLightBaker.java). It traces three diffuse bounces for sky and fixture light. The final diffuse pass leaves direct lighting to the shader, which accounts for the door openings between the three side rooms. Reflections and diffuse probes retain the emitters. Give surfaces on opposite sides of a light barrier separate charts, including at the loft. Each 2048² lightmap stores the square root of linear irradiance divided by 4π in RGB and local visibility in alpha.
 
@@ -101,13 +126,13 @@ Surface codes 28–38, 58 and 59 identify small fittings. They use world-space m
 
 For covers (58), labels, the clock dial and the woven rug (59), author a `Print` UV layer with the origin at the top left. The exporter keeps these coordinates in `TEXCOORD_1` so repacking lightmaps preserves the print. Split the vertices at print seams and keep coincident printed corners in the same material at the same UV. The renderer uses RGB from `print.png` for pigment and reads foil coverage from alpha on the bindings. The rightmost 512 pixels of the 1536 × 768 sheet hold the dial above a quarter of the rug. Map the dial at one texel per millimetre around pixel (1280, 256) to align the moving hands and the brass spindle. Mirror the four rug quarters across the centre. Keep the channels independent during mip generation. `bakeWarehouse` regenerates this atlas. To rebuild only the [printed artwork](art/src/main/java/io/github/libfdx/samples/cedarinlet/art/PrintBaker.java), run
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakePrintedFittings
+    ./gradlew :art:bakePrintedFittings
 
 Surface code 39 wraps worn steel around the pump room receivers. Keep each shell, its bands and the circular base concentric in Blender with equal horizontal scale. The loader uses the centre of the base footprint for the radial normals and texture coordinates. Keep the projecting gauges and valves in separate obstacle objects so they cannot shift that centre.
 
 For the sun, the baker records the endpoints of one- and two-bounce paths at 15,360 probes in the freight house and 2,048 in the cabin. The renderer checks the endpoint normals and visibility against the current sun and shadow map. It caches the result in a 480 × 48 texture. Walking reuses that texture. Cloud attenuation and current solar intensity scale the sampled response. Performance evaluates 24 paths per probe, Balanced and Full evaluate 48. The paths assume static geometry and a closed cabin door. The moving door affects direct visibility and the shadow tests on existing paths. Moving the flashlight adds direct light only.
 
-The [effects extension](../../../libfdx/extensions/graphics/effects/README.md#height-mapping-and-diffuse-probes) provides `DiffuseProbeGrid` for the grid layout, path encoding and WGSL decoding and sampling functions. Cedar Inlet also uses the grid for the sky lighting on small curved parts and fabric. The baker captures five 512² octahedral views per sky for reflections inside the hall, west wing and cabin.
+The [effects extension](https://github.com/libfdx/libfdx/blob/master/libfdx/extensions/graphics/effects/README.md#height-mapping-and-diffuse-probes) provides `DiffuseProbeGrid` for the grid layout, path encoding and WGSL decoding and sampling functions. Cedar Inlet also uses the grid for the sky lighting on small curved parts and fabric. The baker captures five 512² octahedral views per sky for reflections inside the hall, west wing and cabin.
 
 Full and Balanced use a reduced planar reflection on isolated damp patches inside the freight house, at one fifth and one sixth of each scene dimension respectively. Dry concrete stays rough. Performance uses only the room captures. Full and Balanced add screen-space ambient occlusion near buildings when the scene supports floating-point HDR. Full also resolves contacts around rocks and driftwood on the northern shore. It tests opposite pairs of depth samples and blends the visibility, keeping the opacity of the advancing wash separate from solid surfaces.
 
@@ -117,7 +142,7 @@ After moving the walls or ceiling lights, check the ground and exposure bounds i
 
 ## Sample layout
 
-`CedarInletApplication` connects the scene systems. The core packages group canoe physics and animation in `boating`, terrain and vegetation in `world`, animals in `wildlife`, atmosphere in `sky`, render passes in `render`, and graphics settings and the scene debug panel in `ui`. All platforms load the exported files in [assets](assets/), including shaders in `assets/shaders/`. The [art module](art/README.md) holds the editable Blender models, original scans and offline tools. Run `./gradlew :samples:3d:cedar-inlet:art:bakeModels` to rebuild the model assets after editing the sources.
+`CedarInletApplication` connects the scene systems. The core packages group canoe physics and animation in `boating`, terrain and vegetation in `world`, animals in `wildlife`, atmosphere in `sky`, render passes in `render`, and graphics settings and the scene debug panel in `ui`. All platforms load the exported files in [assets](assets/), including shaders in `assets/shaders/`. The [art module](art/README.md) holds the editable Blender models, original scans and offline tools. Run `./gradlew :art:bakeModels` to rebuild the model assets after editing the sources.
 
 ## Compare frame times
 
@@ -128,8 +153,8 @@ To start the tour automatically after loading, open the [WebGL benchmark](https:
 To serve these links locally, run one of the following tasks and open the URL it prints.
 
 ```shell
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgl_benchmark_run
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgpu_benchmark_run
+./gradlew :platform:web:libfdx_web_webgl_benchmark_run
+./gradlew :platform:web:libfdx_web_webgpu_benchmark_run
 ```
 
 | Tour time | What to look for |
@@ -193,20 +218,20 @@ After the tour finishes, choose **Copy all** above the results. Paste the tab-se
 For a repeatable desktop Vulkan measurement, run the task below. It opens an uncapped borderless window covering the primary monitor at its current mode. The scene uses every framebuffer pixel at Full quality. The task uses factory settings without reading or saving your preferences, writes the measured resolution and results to the log and exits automatically.
 
 ```shell
-./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_benchmark_run
+./gradlew :platform:desktop:libfdx_desktop_jvm_benchmark_run
 ```
 
 To collect results without covering the desktop, run the same tour in a hidden window. It still renders to a full-size Vulkan swap chain. Presentation costs can differ, so compare visible runs with visible runs and hidden runs with hidden runs.
 
 ```shell
-./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_benchmark_hidden_run
+./gradlew :platform:desktop:libfdx_desktop_jvm_benchmark_hidden_run
 ```
 
 Compare runs with the same route version, renderer, scene resolution, lighting and settings. Keep the window in focus and use several runs to distinguish a change from background activity. The log includes the active configuration, frame count, minimum, average and maximum FPS, 99th-percentile frame time and worst interval for each section and the full run. Average FPS is the frame count divided by measured seconds. The extrema use individual frame intervals, so a single stall or short interval can skew them. P99 uses 0.25 ms buckets up to 1,000 ms. Lower P99 means fewer long frames.
 
 Timing measures real time between application frames, including rendering and presentation waits. It excludes loading, warm-up and application suspension. A long frame counts in full. Camera travel, canoe motion, spray and wildlife follow the same scene clock, which advances by up to 100 ms per frame to avoid skipping locations. This can extend the tour on slow devices. The route is defined in [BenchmarkTour](core/src/main/java/io/github/libfdx/samples/cedarinlet/BenchmarkTour.java). Change its version when changing the path or section timings.
 
-## Run from the libFDX checkout
+## Surface relief
 
 Choose a surface relief mode in **Settings → Graphics**. In **Debug**, select **Dock wood** for a walking-height view along the boards or **Pebble bank** for the adjoining shore. Both enter fly mode and preserve the selected mode. Press **V** to compare from the same angle. A fresh install starts with Screen-space displacement and returning players keep their saved choice.
 
@@ -216,19 +241,11 @@ Surface relief uses shared height maps for island and basin ground, tree bark, d
 
 On the dock and gangway, individual boards have bevelled edges and paired recessed fasteners. The grain relief tapers at each cut edge and fades with projected size. The porch, steps, walls and shakes use the same grain lighting. Exposed piling and log ends use a scan of sawn end grain. **Current (original)** restores the original material shading.
 
-After editing the dock in Blender, run `./gradlew :samples:3d:cedar-inlet:art:bakeSurfaceHeights`. The task exports the models, rebuilds the relief atlas from the pinned scans and traces skylight around the posts, cleats and mooring line. The water shader uses the pile taper and timber coordinates from the dock design to shade refracted and internally reflected views.
+After editing the dock in Blender, run `./gradlew :art:bakeSurfaceHeights`. The task exports the models, rebuilds the relief atlas from the pinned scans and traces skylight around the posts, cleats and mooring line. The water shader uses the pile taper and timber coordinates from the dock design to shade refracted and internally reflected views.
 
 The [canoe](art/models/canoe/canoe.blend) and [paddle](art/models/paddle/paddle.blend) use the same export task. Keep the shell and paddle closed, including the seams between laminations. The canoe stores joint shading in the corner colours. On surface 11 the V coordinate selects brass below zero, wood from 0 to 8, woven cane from 8 to 12 and planking above it. Each wood scan repeats every four strips. Keep the keel, shell width and blade profile in [shore.wgsl](assets/shaders/shore.wgsl) aligned with the models for water contact and refraction. The boating tests check closure, the paddle's resting points and clearance during a stroke.
 
-```shell
-./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_gl_run
-./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_vulkan_run
-./gradlew :samples:3d:cedar-inlet:platform:desktop:libfdx_desktop_jvm_wgpu_run
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgl_run
-./gradlew :samples:3d:cedar-inlet:platform:web:libfdx_web_webgpu_run
-```
-
-The three desktop tasks select OpenGL, Vulkan and native WebGPU respectively. The window title identifies the active selection. They use separate runtime dependencies. The WebGPU task uses the desktop FFM provider. They request uncapped rendering with VSync off. The driver or compositor may still limit presentation. On desktop the adaptive settings use an 8.33 ms frame budget. The browser allows for the display refresh interval.
+## Graphics settings
 
 Choose **Settings → Graphics** or press **G** during play to see the output and 3D scene dimensions in pixels. **Native** renders one scene pixel per framebuffer pixel, including on high-DPI displays. **75%** and **50%** scale each scene dimension while keeping the interface at the output resolution.
 
@@ -323,7 +340,7 @@ Mist density follows the basin elevations and upwind shelter. Near the landing, 
 
 Grass grows on suitable soil across the starting island, the wooded point and the mountain basin. It thins at the waterline, on steep slopes and near the alpine treeline. The meadow stands use curved, folded blade meshes rooted on the visible terrain. As their size on screen decreases, simpler meshes retain groups of raised sprays at the same roots. Nearby sedges and ferns grow among them. The short grass on the island and wooded point is planted during loading so the first view already includes its contact shade. Other ground cover streams outward from the camera in small batches. Grass and rock visibility first rejects groups of terrain blocks, then selects individual blocks and their mesh detail for each camera. The grass catalogue stores the supporting terrain planes so turning back reveals the same rooted blades. Terrain, buildings, the canoe and wildlife also use fewer triangles as their projected detail shrinks. The mountain tiles retain their shared borders and support the planted stands at both detail levels.
 
-The [tufted grass](art/models/bunchgrass/bunchgrass.blend) has separate blades and flowering stems. Keep their roots on the same plane. The flower mesh stores a horizontal width axis in its normals and a signed distance in centimetres from the stem centre at U = 1. The main view uses that width to blend fine stalks over the background. Both meshes bend under snow. After editing this model, run `./gradlew :samples:3d:cedar-inlet:art:exportModels`.
+The [tufted grass](art/models/bunchgrass/bunchgrass.blend) has separate blades and flowering stems. Keep their roots on the same plane. The flower mesh stores a horizontal width axis in its normals and a signed distance in centimetres from the stem centre at U = 1. The main view uses that width to blend fine stalks over the background. Both meshes bend under snow. After editing this model, run `./gradlew :art:exportModels`.
 
 Two resident brown bears forage on the banks. Grey wolves travel in packs, avoid bears and react to an approaching canoe. Thirst, fatigue, terrain and neighbours influence their movement. When a path is blocked, the animal checks nearby routes, turns and eases into its next stride.
 
@@ -337,8 +354,8 @@ The [broadleaf shoots](art/models/shrub/shrub.blend) and [paired ferns](art/mode
 
 The foliage baker assembles conifer boughs from scanned shoots and packs them with sedge sprays and fern fronds. It records colour, normals, coverage and depth from a ring of directions at each elevation, with extra views near the horizon. A shared view from above or below keeps the crown aligned with the landscape when the camera crosses the trunk axis. On distant slopes each tree uses three triangles. As a crown becomes smaller than a few pixels, its shade blends into the terrain. After editing conifer geometry, rebuild the forest and its ground cover together. For changes confined to the foliage atlas, run only the second task.
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeForest
-    ./gradlew :samples:3d:cedar-inlet:art:bakeFirImpostors
+    ./gradlew :art:bakeForest
+    ./gradlew :art:bakeFirImpostors
 
 The mountain faces use the same rock beds from the lake to walking distance. Fractures wrap over ledges and steep walls. On the western ridge, a finer survey mesh carries a broken crest, a saddle and three descending buttresses cut by runoff channels. The same surface drives shadows, reflections, planting and ground queries. Elevation, local slope, shelter and forest cover govern how much snow collects on each shelf.
 
@@ -346,24 +363,24 @@ The mountain faces use the same rock beds from the lake to walking distance. Fra
 
 Edit the fallen cedar in the [Windfall scene](art/models/driftwood/driftwood.blend). The embedded exporter writes one prototype for the shoreline, collision survey and lower mesh detail levels. Rebuild the material after editing [ShoreDepositBaker](art/src/main/java/io/github/libfdx/samples/cedarinlet/art/ShoreDepositBaker.java). Run the canopy bake after editing the stands. The game places meadow grass on the islands at load time.
 
-    ./gradlew :samples:3d:cedar-inlet:art:exportDriftwood
-    ./gradlew :samples:3d:cedar-inlet:art:bakeShoreDeposits
+    ./gradlew :art:exportDriftwood
+    ./gradlew :art:bakeShoreDeposits
 
 Scanned boulders and smaller downhill fragments occupy permanent sites on the basin slopes. All three mesh resolutions end at the same contact plane. The shore stone bake trims the buried scan geometry before the meshes ship. The basin bake fits each rock to the uppermost terrain across its footprint and tries a smaller fragment on narrow ledges. Shoreline props and loose pebbles use the same terrain survey at placement time. The fixed boulders beside the landing retain their authored size and position along the bank. Their bases are fitted against the actual scan triangles. Terrain detail levels preserve the faces supporting rocks and vegetation. The meadow stands keep the same rooted blade groups across five mesh resolutions. Rebuild the rock material after changing the cliff artwork. After changing ridge geometry, planting on the outer slopes or source imagery, run the meadow bake. It rebuilds the canopy first and plants grass around the rocks and tree trunks.
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeHeadwall
-    ./gradlew :samples:3d:cedar-inlet:art:bakeShoreStones
-    ./gradlew :samples:3d:cedar-inlet:art:bakeBasinCover
-    ./gradlew :samples:3d:cedar-inlet:art:bakeMeadowGrass
+    ./gradlew :art:bakeHeadwall
+    ./gradlew :art:bakeShoreStones
+    ./gradlew :art:bakeBasinCover
+    ./gradlew :art:bakeMeadowGrass
 
 The web builds include pretranslated shoreline shader stages and their binding layout. After changing a shoreline shader or its generated constants, rebuild the stage pack. A source mismatch falls back to runtime compilation. On WebGL devices with parallel driver compilation, the scene opens while material parallax finishes linking. A saved parallax preference uses screen-space displacement during that interval. The game shows the preparation status and applies parallax automatically when ready.
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeShoreShaders
+    ./gradlew :art:bakeShoreShaders
 
 The wind texture stores ripple slopes in red and green, their second moment in blue and a tileable foam pattern in alpha. To rebuild it, run the following task.
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeWindRipples
+    ./gradlew :art:bakeWindRipples
 
 To rebake the cloud density and light transport after changing the cloud shapes or either sun direction, run the following task.
 
-    ./gradlew :samples:3d:cedar-inlet:art:bakeCloudVolume
+    ./gradlew :art:bakeCloudVolume

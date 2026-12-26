@@ -2,8 +2,6 @@ plugins {
     id("io.github.libfdx")
 }
 
-val sampleProjectPath = project.path.substringBefore(":platform:")
-
 val sampleRoot = layout.projectDirectory.dir("../..")
 
 val glRuntime = configurations.create("glRuntimeClasspath") { isCanBeConsumed = false }
@@ -14,13 +12,13 @@ val webGpuRuntime = configurations.create("wgpuRuntimeClasspath") {
 }
 
 dependencies {
-    implementation(project("$sampleProjectPath:core"))
-    implementation(project(":libfdx:framework:g3d"))
-    implementation(project(":libfdx:backends:desktop"))
-    implementation(project(":libfdx:framework:providers:graphics:wgpu:core"))
-    glRuntime(project(":libfdx:framework:providers:graphics:gl:platform:desktop"))
-    vulkanRuntime(project(":libfdx:framework:providers:graphics:vulkan:platform:desktop"))
-    webGpuRuntime(project(":libfdx:framework:providers:graphics:wgpu:platform:desktop_ffm"))
+    implementation(project(":core"))
+    implementation(libs.libfdx.g3d)
+    implementation(libs.libfdx.backendDesktop)
+    implementation(libs.libfdx.wgpuCore)
+    glRuntime(libs.libfdx.glDesktop)
+    vulkanRuntime(libs.libfdx.vulkanDesktop)
+    webGpuRuntime(libs.libfdx.wgpuDesktopFfm)
 }
 
 libfdx {
@@ -41,17 +39,25 @@ libfdx {
             systemProperty("libfdx.sample.graphics", "vulkan")
             launchProperty("graphics", "vulkan")
         }
-        for (hidden in listOf(false, true)) {
-            target(if (hidden) "benchmark_hidden" else "benchmark") {
-                displayName.set(if (hidden) "Hidden benchmark (Vulkan)" else "Benchmark (Vulkan)")
-                runtimeClasspath(vulkanRuntime)
-                systemProperty("libfdx.sample.graphics", "vulkan")
-                systemProperty("libfdx.sample.benchmark", "true")
-                systemProperty("libfdx.sample.hidden", hidden.toString())
-                launchProperty("graphics", "vulkan")
-                launchProperty("benchmark", "true")
-                launchProperty("hidden", hidden.toString())
-            }
+        target("benchmark") {
+            displayName.set("Benchmark (Vulkan)")
+            runtimeClasspath(vulkanRuntime)
+            systemProperty("libfdx.sample.graphics", "vulkan")
+            systemProperty("libfdx.sample.benchmark", "true")
+            systemProperty("libfdx.sample.hidden", "false")
+            launchProperty("graphics", "vulkan")
+            launchProperty("benchmark", "true")
+            launchProperty("hidden", "false")
+        }
+        target("benchmark_hidden") {
+            displayName.set("Hidden benchmark (Vulkan)")
+            runtimeClasspath(vulkanRuntime)
+            systemProperty("libfdx.sample.graphics", "vulkan")
+            systemProperty("libfdx.sample.benchmark", "true")
+            systemProperty("libfdx.sample.hidden", "true")
+            launchProperty("graphics", "vulkan")
+            launchProperty("benchmark", "true")
+            launchProperty("hidden", "true")
         }
         target("wgpu") {
             displayName.set("WebGPU")
@@ -62,18 +68,25 @@ libfdx {
     }
 }
 
-// Keep the original task paths available in checkouts with the authoring project.
-val art = "$sampleProjectPath:art"
-if (findProject(art) != null) {
-    listOf(
-        "bakeFirImpostors", "bakeShoreDeposits", "bakeWindRipples", "bakeShoreStones",
-        "bakeBasinCover", "bakeMeadowGrass", "bakeHeadwall", "bakeCloudVolume",
-        "bakeSurfaceHeights", "exportDriftwood", "exportWarehouse", "bakeSurfaceWear",
-        "bakeWindowGlass", "bakeWarehouse", "bakeShoreShaders"
-    ).forEach { name ->
-        tasks.register(name) {
-            description = "Forward to the Cedar Inlet art project."
-            dependsOn("$art:$name")
-        }
+fun forwardArtTask(name: String) {
+    tasks.register(name) {
+        description = "Forward to the Cedar Inlet art project."
+        dependsOn(":art:$name")
     }
 }
+
+forwardArtTask("bakeFirImpostors")
+forwardArtTask("bakeShoreDeposits")
+forwardArtTask("bakeWindRipples")
+forwardArtTask("bakeShoreStones")
+forwardArtTask("bakeBasinCover")
+forwardArtTask("bakeMeadowGrass")
+forwardArtTask("bakeHeadwall")
+forwardArtTask("bakeCloudVolume")
+forwardArtTask("bakeSurfaceHeights")
+forwardArtTask("exportDriftwood")
+forwardArtTask("exportWarehouse")
+forwardArtTask("bakeSurfaceWear")
+forwardArtTask("bakeWindowGlass")
+forwardArtTask("bakeWarehouse")
+forwardArtTask("bakeShoreShaders")
