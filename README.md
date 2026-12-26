@@ -41,11 +41,13 @@ characters of the libFDX commit followed by `-SNAPSHOT`.
 
 ## Publication
 
-Pushes and pull requests run both checks. The [Pages workflow](https://github.com/libfdx/libfdx.github.io/actions/workflows/pages.yml)
-checks every 15 minutes for a new successful push to `master`. It skips the
-build when the [published playground commit](https://libfdx.github.io/last-verified-playground.txt)
-already matches.
+Pushes and pull requests run both checks. The website schedules a
+[playground check](https://github.com/libfdx/libfdx.github.io/actions/workflows/check-playground.yml)
+every 15 minutes. It compares the latest successful push to `master` with the
+[published commit](https://libfdx.github.io/last-verified-playground.txt).
+If they match or a deployment is underway, it waits for the next check.
 
-A new playground commit or libFDX publication rebuilds the examples against
-the same published libFDX version as the rest of the site. Each example keeps
+A new playground commit or libFDX publication triggers the
+[Pages build](https://github.com/libfdx/libfdx.github.io/actions/workflows/pages.yml).
+It uses the same published libFDX version for all examples. Each example keeps
 its own URL under `/samples/<category>/<name>/`.
