@@ -29,14 +29,23 @@ characters of the libFDX commit followed by `-SNAPSHOT`.
 ## Add an example
 
 1. Put the example under `<category>/<name>/`, with its own `core/`, `assets/`
-   and `platform/` directories. Keep any source art and offline tools there too.
+   and `platform/` directories. Use lowercase letters, digits and hyphens in
+   both path segments. Keep any source art and offline tools there too.
 2. Register its modules in [settings.gradle.kts](settings.gradle.kts). Use the
    shared [version catalog](gradle/libs.versions.toml) for dependencies.
 3. Add its test and compile tasks to `:check` in [build.gradle.kts](build.gradle.kts).
    Add its browser build to `:stage_pages` under the matching category and name.
-4. Link the example here and include its launch commands in its guide.
+4. Set `htmlTitle` in the web launcher build. The site reads the generated
+   `<title>` for the [sample menu](https://libfdx.github.io/samples/) and the
+   category menu. Link the example here and document its launch commands.
 
-Pushes and pull requests run both checks. The [libFDX website](https://github.com/libfdx/libfdx.github.io)
-publishes successful `master` pushes under `/samples/<category>/<name>/`.
-It rebuilds the examples against the same published libFDX version as the
-rest of the site.
+## Publication
+
+Pushes and pull requests run both checks. The [Pages workflow](https://github.com/libfdx/libfdx.github.io/actions/workflows/pages.yml)
+checks every 15 minutes for a new successful push to `master`. It skips the
+build when the [published playground commit](https://libfdx.github.io/last-verified-playground.txt)
+already matches.
+
+A new playground commit or libFDX publication rebuilds the examples against
+the same published libFDX version as the rest of the site. Each example keeps
+its own URL under `/samples/<category>/<name>/`.
