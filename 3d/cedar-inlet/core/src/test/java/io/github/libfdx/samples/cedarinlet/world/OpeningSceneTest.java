@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.github.libfdx.assets.AssetDescriptor;
 import io.github.libfdx.assets.AssetExecutor;
-import io.github.libfdx.assets.AssetManager;
+import io.github.libfdx.assets.AssetLoadContext;
+import io.github.libfdx.assets.AssetLoader;
+import io.github.libfdx.assets.DefaultAssetManager;
+import io.github.libfdx.files.DefaultFileSystem;
 import io.github.libfdx.core.concurrent.FdxFuture;
 import io.github.libfdx.graphics.GraphicsDevice;
 import io.github.libfdx.graphics.buffer.Buffer;
@@ -30,10 +33,11 @@ class OpeningSceneTest {
 
     @Test
     void pendingInputAndBackpressureNeverRunPreparationInlineOrTwice() {
-        var input = FdxFuture.<byte[]>pending();
+        var buildings = FdxFuture.<byte[]>pending();
+        var terrain = FdxFuture.<byte[]>pending();
         var tasks = new ArrayList<Runnable>();
-        var released = new ArrayList<String>();
-        var scene = new OpeningScene(assets(input, input, released), new LakeTerrain(), null, null);
+        var assets = assets(buildings, terrain);
+        var scene = new OpeningScene(assets.createScope(), new LakeTerrain(), null, null);
         var submissions = new AtomicInteger();
         var executor = new AssetExecutor() {
             @Override
@@ -51,20 +55,28 @@ class OpeningSceneTest {
             }
 
         };
+        terrain.complete(new byte[0]);
+        assets.update();
         scene.startWhenReady(executor);
-        assertEquals(0, submissions.get());
-        assertTrue(released.isEmpty());
-        input.complete(new byte[0]);
+        assertEquals(0, submissions.get(), "terrain waits for the building survey");
+        buildings.complete(new byte[0]);
+        scene.startWhenReady(executor);
+        assertEquals(0, submissions.get(), "the manager publishes readiness during update");
+        assets.update();
         scene.startWhenReady(executor);
         assertFalse(scene.finished());
         scene.startWhenReady(executor);
         scene.startWhenReady(executor);
         assertEquals(2, submissions.get());
-        assertEquals(OpeningScene.BUILDING_FILES, released);
+        for (String path : OpeningScene.BUILDING_FILES) assertNotNull(assets.find(path, byte[].class));
         assertEquals(1, tasks.size());
         assertNull(scene.layer(OpeningScene.Layer.DOCK));
         scene.cancel();
         tasks.getFirst().run();
+        scene.startWhenReady(executor);
+        for (String path : OpeningScene.BUILDING_FILES) assertNull(assets.find(path, byte[].class));
+        for (String path : OpeningScene.TERRAIN_FILES) assertNull(assets.find(path, byte[].class));
+        assets.dispose();
         assertNull(scene.forest);
         assertTrue(assertThrows(IllegalStateException.class, scene::finished).getCause().getMessage().contains("cancelled"));
     }
@@ -84,28 +96,33 @@ class OpeningSceneTest {
             }
 
         };
-        var scene = new OpeningScene(assets(FdxFuture.completed(new byte[0]), FdxFuture.pending(), new ArrayList<>()),
-                new LakeTerrain(), null, scheduler);
+        var assets = assets(FdxFuture.completed(new byte[0]), FdxFuture.pending());
+        var scene = new OpeningScene(assets.createScope(), new LakeTerrain(), null, scheduler);
+        assets.update();
         scene.startWhenReady(null);
+        assertEquals(1, tasks.size(), "pending terrain must not delay the cabin");
         assertFalse(scene.finished());
         tasks.getFirst().run();
         assertEquals("unavailable input", assertThrows(IllegalStateException.class, scene::finished).getCause().getMessage());
         assertNull(scene.layer(OpeningScene.Layer.BUILDINGS));
+        assets.dispose();
     }
 
-    private static AssetManager assets(FdxFuture<byte[]> buildings, FdxFuture<byte[]> terrain, ArrayList<String> released) {
-        return (AssetManager) Proxy.newProxyInstance(OpeningSceneTest.class.getClassLoader(),
-                new Class<?>[] {AssetManager.class}, (proxy, method, args) -> {
-                    if (method.getName().equals("loadAsync")) {
-                        String path = ((AssetDescriptor<?>) args[0]).path();
-                        return OpeningScene.BUILDING_FILES.contains(path) ? buildings : terrain;
-                    }
-                    if (method.getName().equals("unload")) {
-                        released.add((String) args[0]);
-                        return null;
-                    }
-                    throw new AssertionError(method);
-                });
+    private static DefaultAssetManager assets(FdxFuture<byte[]> buildings, FdxFuture<byte[]> terrain) {
+        var assets = new DefaultAssetManager(new DefaultFileSystem());
+        assets.registerLoader(byte[].class, new AssetLoader<byte[]>() {
+            @Override
+            public Class<byte[]> type() {
+                return byte[].class;
+            }
+
+            @Override
+            public FdxFuture<byte[]> load(AssetLoadContext context, AssetDescriptor<byte[]> descriptor) {
+                return OpeningScene.BUILDING_FILES.contains(descriptor.path()) ? buildings : terrain;
+            }
+
+        });
+        return assets;
     }
 
     @Test

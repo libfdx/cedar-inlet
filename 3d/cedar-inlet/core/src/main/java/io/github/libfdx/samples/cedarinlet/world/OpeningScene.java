@@ -1,9 +1,9 @@
 package io.github.libfdx.samples.cedarinlet.world;
 
-import io.github.libfdx.assets.AssetDescriptor;
+import io.github.libfdx.assets.AssetBatch;
 import io.github.libfdx.assets.AssetExecutor;
-import io.github.libfdx.assets.AssetManager;
-import io.github.libfdx.core.concurrent.FdxFuture;
+import io.github.libfdx.assets.AssetLease;
+import io.github.libfdx.assets.AssetScope;
 import io.github.libfdx.samples.cedarinlet.sky.MistHabitat;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -29,9 +29,9 @@ public final class OpeningScene {
 
     private enum Stage { BUILDINGS, TERRAIN, RUNNING, DONE }
 
-    private final HashMap<String, FdxFuture<byte[]>> requests = new HashMap<>();
+    private final Inputs buildings;
+    private final Inputs terrain;
     private final HashMap<String, byte[]> data = new HashMap<>();
-    private final AssetManager assets;
     private final OpeningBudget budget;
     private final OpeningBudget.Scheduler scheduler;
     private final SceneryMesh.IndexSink inspection;
@@ -52,30 +52,51 @@ public final class OpeningScene {
     public LakeFootprint footprint;
     public ByteBuffer survey, mist;
 
-    public OpeningScene(AssetManager assets, LakeTerrain lake, SceneryMesh.IndexSink inspection, OpeningBudget.Scheduler scheduler) {
-        this.assets = assets;
+    public OpeningScene(AssetScope assets, LakeTerrain lake, SceneryMesh.IndexSink inspection, OpeningBudget.Scheduler scheduler) {
         this.scheduler = scheduler;
         this.budget = new OpeningBudget(scheduler);
         this.lake = lake;
         this.inspection = inspection;
-        for (String name : BUILDING_FILES) requests.put(name, assets.loadAsync(AssetDescriptor.of(name, byte[].class)));
-        for (String name : TERRAIN_FILES) requests.put(name, assets.loadAsync(AssetDescriptor.of(name, byte[].class)));
+        buildings = new Inputs(assets, BUILDING_FILES);
+        terrain = new Inputs(assets, TERRAIN_FILES);
     }
 
-    /** Called by the application thread. A slow terrain download need not delay the cabin. */
+    /** Each download can finish independently. Only the application thread accesses leases. */
+    private static final class Inputs {
+        private final List<AssetLease<byte[]>> files = new ArrayList<>();
+        private boolean ready;
+
+        Inputs(AssetScope assets, List<String> names) {
+            AssetBatch batch = assets.createBatch();
+            for (String name : names) files.add(batch.load(name, byte[].class));
+            batch.whenReady(() -> ready = true);
+        }
+
+        void collect(HashMap<String, byte[]> data) {
+            for (var file : files) data.put(file.descriptor().path(), file.asset());
+        }
+
+        void release() {
+            if (files.isEmpty()) return;
+            for (var file : files) file.dispose();
+            files.clear();
+        }
+
+    }
+
+    /** A slow terrain download need not delay the cabin. The terrain uses the building survey. */
     public void startWhenReady(AssetExecutor executor) {
         Stage next = stage;
-        if (next == Stage.RUNNING || next == Stage.DONE) return;
-        var files = next == Stage.BUILDINGS ? BUILDING_FILES : TERRAIN_FILES;
-        if (data.isEmpty()) {
-            for (String name : files) if (!requests.get(name).isDone()) return;
-            for (String name : files) {
-                // The worker owns the byte array until that mesh is packed. Drop the manager's
-                // direct reference on its owner thread instead of retaining every GLB through loading.
-                data.put(name, requests.remove(name).get());
-                assets.unload(name);
-            }
+        if (next == Stage.RUNNING) return;
+        // The worker publishes the next stage only after its last use of these inputs.
+        if (next != Stage.BUILDINGS) buildings.release();
+        if (next == Stage.DONE) {
+            terrain.release();
+            return;
         }
+        Inputs inputs = next == Stage.BUILDINGS ? buildings : terrain;
+        if (!inputs.ready) return;
+        if (data.isEmpty()) inputs.collect(data);
         // Claim the stage before scheduling. A fast worker can publish its successor before submit returns.
         stage = Stage.RUNNING;
         Runnable task = () -> prepare(next);
@@ -120,6 +141,7 @@ public final class OpeningScene {
             failure = error;
         }
         assembly = null;
+        data.clear();
         stage = Stage.DONE;
     }
 

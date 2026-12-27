@@ -45,6 +45,7 @@ if (localBuild && libfdx.resolve("settings.gradle.kts").isFile &&
             }
 
             substituteLibfdx("application", "framework:application")
+            substituteLibfdx("asset_manager", "framework:assets:manager")
             substituteLibfdx("g3d", "framework:g3d")
             substituteLibfdx("ui_kit", "framework:ui-kit")
             substituteLibfdx("graphics_effects", "extensions:graphics:effects")

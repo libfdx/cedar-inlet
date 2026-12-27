@@ -4,6 +4,7 @@ teavm = "0.17.1"
 
 [libraries]
 libfdx-application = { module = "io.github.libfdx:application", version.ref = "libfdx" }
+libfdx-assetManager = { module = "io.github.libfdx:asset_manager", version.ref = "libfdx" }
 libfdx-g3d = { module = "io.github.libfdx:g3d", version.ref = "libfdx" }
 libfdx-uiKit = { module = "io.github.libfdx:ui_kit", version.ref = "libfdx" }
 libfdx-graphicsEffects = { module = "io.github.libfdx:graphics_effects", version.ref = "libfdx" }

@@ -24,6 +24,17 @@ The three desktop tasks select OpenGL, Vulkan and native WebGPU respectively. Th
 
 Run `./gradlew :3d:cedar-inlet:core:test` to check the game logic and assets.
 
+## How the opening loads
+
+The first view uses a small sky texture and a simplified shoreline. The lake keeps moving while the scene loads. The cabin and dock appear together, then the renderer adds mountains, trees and the surveyed shore as their geometry and materials arrive. Lighting, reflections and post-processing switch on once the required uploads and shader pipelines are ready.
+
+- [CedarInletApplication](core/src/main/java/io/github/libfdx/samples/cedarinlet/CedarInletApplication.java) creates the manager with `Assets.create(fdx, assetExecutor)`. The opening uses the default byte and image loaders. Cedar Inlet assembles its own geometry from GLB bytes.
+- [InletAssets](core/src/main/java/io/github/libfdx/samples/cedarinlet/InletAssets.java) groups the inputs in one scope. Each batch has its own `whenReady` callback. The callbacks signal readiness, leaving CPU preparation to the scene scheduler and GPU work to the frame loop.
+- [OpeningScene](core/src/main/java/io/github/libfdx/samples/cedarinlet/world/OpeningScene.java) starts building and terrain requests together. The building survey can start before terrain downloads finish. Terrain preparation uses that survey, even when its files arrive first.
+- [OpeningMaterials](core/src/main/java/io/github/libfdx/samples/cedarinlet/OpeningMaterials.java) keeps up to two material image requests in flight on touch devices and five elsewhere. It can upload a ready map while an earlier request is still loading. Maps that share channels finish together and stay available until packing completes.
+
+The application releases temporary inputs as each stage finishes. It closes the opening scope and its manager after the last upload, even while the driver is still compiling shaders. The renderer owns the resulting GPU resources. Choosing morning light or retrying a missing paddler later starts a fresh batch on demand.
+
 ## Explore the lake
 
 Walk through the lakeside freight house, follow the dirt track to the dock or paddle a five-metre canoe to the forested point. Choose **Play**, then open the top-right menu and select **Walk** to face the open freight doors. Hold **W** to follow the rails. Turn right at **01 Dispatch** and walk through the office, pump room and service bay. The side doors lead back to the rails. Turn towards the entrance for afternoon light through the arched windows.

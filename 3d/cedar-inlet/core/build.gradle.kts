@@ -13,6 +13,7 @@ base {
 
 dependencies {
     api(libs.libfdx.application)
+    implementation(libs.libfdx.assetManager)
     implementation(libs.libfdx.g3d)
     implementation(libs.libfdx.uiKit)
     implementation(libs.libfdx.graphicsEffects)
