@@ -92,7 +92,9 @@ import io.github.libfdx.Fdx;
 import io.github.libfdx.application.ApplicationAdapter;
 import io.github.libfdx.assets.AssetExecutor;
 import io.github.libfdx.assets.Assets;
+import io.github.libfdx.assets.loaders.image.ImageAssetLoader;
 import io.github.libfdx.assets.loaders.image.ImageData;
+import io.github.libfdx.assets.loaders.image.ImageDecoder;
 import io.github.libfdx.core.Disposable;
 import io.github.libfdx.graphics.camera.Camera;
 import io.github.libfdx.graphics.camera.CameraProjection;
@@ -334,6 +336,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
     private double nextPreview;
     private int shadersQueued, shadersReady, previewShaders, previewQueued;
     private AssetExecutor assetExecutor;
+    private ImageDecoder imageDecoder;
     private OpeningBudget.Scheduler scheduleScene;
     private OpeningScene openingScene;
     private SceneryCells uploading;
@@ -742,6 +745,11 @@ public final class CedarInletApplication extends ApplicationAdapter {
         touch = enabled;
     }
 
+    /** Borrows an optional platform decoder for the scene's images. Set before startup. */
+    public void imageDecoder(ImageDecoder decoder) {
+        imageDecoder = decoder;
+    }
+
     /** Optional host-owned progress and report UI, invoked on the application thread. */
     public void diagnostics(Consumer<String> progress, Runnable openReport) {
         checkpoint = progress;
@@ -777,20 +785,18 @@ public final class CedarInletApplication extends ApplicationAdapter {
     public void create(Fdx fdx) {
         this.fdx = fdx;
         // Browser wheel input is in CSS pixels. GLFW supplies wheel steps.
-        wheelUnits =
-                fdx.app().providerId().equals(io.github.libfdx.core.ProviderId.of("web"))
-                        ? 100f
-                        : 1f;
+        browser = fdx.app().providerId().value().equals("web");
+        wheelUnits = browser ? 100f : 1f;
         try {
             GraphicsDevice device = fdx.graphics().main().device();
             graphicsSettings = new GraphicsSettings(fdx, !referenceRun,
-                    mobile ? GraphicsSettings.Quality.PERFORMANCE : GraphicsSettings.Quality.FULL);
+                    mobile ? GraphicsSettings.Quality.PERFORMANCE : GraphicsSettings.Quality.FULL,
+                    mobile && !browser ? 50 : 100);
             touchControls = new TouchControls(fdx, !referenceRun && mobile);
             if (checkpoint != null) checkpoint.accept("Preparing scene on " + device.providerId()
                     + " with " + graphicsSettings.quality() + " quality");
             directScenery = graphicsSettings.forceDirectScenery();
             if (directScenery) expansionScratch = SceneryCells.expansionScratch();
-            browser = fdx.app().providerId().value().equals("web");
             sceneBudget = new SceneBudget(browser);
             ensureInputs().requestPreview();
             orbit =
@@ -1074,10 +1080,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
         worldShadows = target(device, TextureFormat.RGBA8_UNORM, TextureFilter.NEAREST);
         // Angular resolution at basin scale; the middle and local maps carry individual
         // silhouettes.
-        int valleySize =
-                fdx.app().providerId().equals(io.github.libfdx.core.ProviderId.of("web"))
-                        ? 2048
-                        : 3072;
+        int valleySize = browser || mobile ? 2048 : 3072;
         worldShadows.resize(valleySize, valleySize);
         overhead.resize(ForestStands.OVERHEAD_SIZE, ForestStands.OVERHEAD_SIZE);
     }
@@ -1162,7 +1165,11 @@ public final class CedarInletApplication extends ApplicationAdapter {
     }
 
     private InletAssets ensureInputs() {
-        if (assets == null) assets = own(new InletAssets(Assets.create(fdx, assetExecutor)));
+        if (assets == null) {
+            var manager = Assets.create(fdx, assetExecutor);
+            if (imageDecoder != null) manager.registerLoader(ImageData.class, new ImageAssetLoader(imageDecoder));
+            assets = own(new InletAssets(manager));
+        }
         return assets;
     }
 
@@ -1171,7 +1178,8 @@ public final class CedarInletApplication extends ApplicationAdapter {
         assets.requestWildlife();
         assets.requestLighting();
         assets.requestPaddler();
-        openingMaterials = new OpeningMaterials(assets.scene, mobile);
+        // Native phones share the Java heap between the mesh builder and decoded textures.
+        if (!mobile || browser) openingMaterials = new OpeningMaterials(assets.scene, mobile ? 2 : 5);
     }
 
     private void releaseOpening() {
@@ -1247,6 +1255,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
             }
             case 3 -> {
                 if (!built || layerIndex < LAYERS.length) return;
+                if (openingMaterials == null) openingMaterials = new OpeningMaterials(assets.scene, 1);
                 prepareDock(device);
             }
             case 4 -> {
@@ -1290,6 +1299,11 @@ public final class CedarInletApplication extends ApplicationAdapter {
                 resetView();
                 ready = true;
                 if (checkpoint != null) checkpoint.accept("Scene loaded. Starting first frame on " + device.providerId());
+                if (referenceRun) {
+                    fdx.logger().info("Cedar Inlet texture levels on " + device.providerId().value()
+                            + "   sky=" + materials[5].mipLevelCount() + "   terrain=" + materials[3].mipLevelCount()
+                            + "   foliage=" + materials[4].mipLevelCount() + "   terrainAnisotropy=" + terrainAnisotropy);
+                }
                 if (referenceRun || benchmarkOnLoad) startBenchmark();
                 else hud.requestCompose();
             }
@@ -2314,7 +2328,7 @@ public final class CedarInletApplication extends ApplicationAdapter {
 
     private Texture lightmap(GraphicsDevice device, String name, ImageData image) {
         var light = own(device.createTexture(TextureDescriptor.rgba8(name, image.width(), image.height())
-                .filters(TextureFilter.LINEAR, TextureFilter.LINEAR, TextureMipmapFilter.NEAREST)));
+                .filters(TextureFilter.LINEAR, TextureFilter.LINEAR, TextureMipmapFilter.NONE)));
         device.writeTexture(light, image.rgba());
         return light;
     }

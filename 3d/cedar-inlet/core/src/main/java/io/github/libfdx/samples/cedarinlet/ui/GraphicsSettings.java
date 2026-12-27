@@ -105,7 +105,13 @@ public final class GraphicsSettings {
 
     /** A saved quality selection takes precedence over the device's starting profile. */
     public GraphicsSettings(Fdx fdx, boolean usePreferences, Quality initialQuality) {
+        this(fdx, usePreferences, initialQuality, 100);
+    }
+
+    /** A saved resolution overrides the initial percentage of the display's pixel dimensions. */
+    public GraphicsSettings(Fdx fdx, boolean usePreferences, Quality initialQuality, int initialResolution) {
         this.fdx = fdx;
+        resolution.set(initialResolution);
         detail.set(initialQuality.ordinal());
         for (Feature feature : FEATURES) switches[feature.ordinal()] = Ui.state(true);
         if (usePreferences) loadPreferences();
@@ -122,7 +128,7 @@ public final class GraphicsSettings {
     private void loadPreferences() {
         try {
             store = fdx.storage().local("cedar-inlet-graphics").load();
-            int scale = store.getInt("resolution", 100);
+            int scale = store.getInt("resolution", resolution.get());
             for (int choice : SCALES) {
                 if (choice == scale) resolution.set(scale);
             }

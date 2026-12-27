@@ -6,6 +6,7 @@ tasks.check {
     dependsOn(
         ":3d:cedar-inlet:core:test",
         ":3d:cedar-inlet:art:classes",
+        ":3d:cedar-inlet:platform:android:compilePlayJavaWithJavac",
         ":3d:cedar-inlet:platform:desktop:classes",
         ":3d:cedar-inlet:platform:web:classes"
     )

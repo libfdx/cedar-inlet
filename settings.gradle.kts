@@ -14,6 +14,7 @@ pluginManagement {
                 content { includeGroup("io.github.libfdx") }
             }
         }
+        google()
         mavenCentral()
         maven {
             url = uri("https://central.sonatype.com/repository/maven-snapshots/")
@@ -56,11 +57,13 @@ if (localBuild && libfdx.resolve("settings.gradle.kts").isFile &&
             substituteLibfdx("graphics_water", "extensions:graphics:water")
             substituteLibfdx("graphics_wind", "extensions:graphics:wind")
 
+            substituteLibfdx("backend_android", "backends:android")
             substituteLibfdx("backend_desktop", "backends:desktop")
             substituteLibfdx("backend_desktop_cpp", "backends:desktop_cpp")
             substituteLibfdx("backend_web", "backends:web")
             substituteLibfdx("gl_desktop", "framework:providers:graphics:gl:platform:desktop")
             substituteLibfdx("gl_web", "framework:providers:graphics:gl:platform:web")
+            substituteLibfdx("vulkan_android_jni", "framework:providers:graphics:vulkan:platform:android_jni")
             substituteLibfdx("vulkan_desktop", "framework:providers:graphics:vulkan:platform:desktop")
             substituteLibfdx("wgpu_core", "framework:providers:graphics:wgpu:core")
             substituteLibfdx("wgpu_desktop_ffm", "framework:providers:graphics:wgpu:platform:desktop_ffm")
@@ -85,6 +88,7 @@ dependencyResolutionManagement {
                 content { includeGroup("io.github.libfdx") }
             }
         }
+        google()
         mavenCentral()
         maven {
             url = uri("https://central.sonatype.com/repository/maven-snapshots/")
@@ -102,5 +106,6 @@ rootProject.name = "fdx-playground"
 
 include(":3d:cedar-inlet:core")
 include(":3d:cedar-inlet:art")
+include(":3d:cedar-inlet:platform:android")
 include(":3d:cedar-inlet:platform:desktop")
 include(":3d:cedar-inlet:platform:web")

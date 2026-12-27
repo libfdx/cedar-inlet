@@ -4,6 +4,16 @@ plugins {
 
 val sampleRoot = layout.projectDirectory.dir("../..")
 
+tasks.processResources {
+    from(sampleRoot.dir("assets"))
+    mustRunAfter(":3d:cedar-inlet:art:exportModels", ":3d:cedar-inlet:art:exportDriftwood", ":3d:cedar-inlet:art:exportWarehouse",
+        ":3d:cedar-inlet:art:bakeShoreStones", ":3d:cedar-inlet:art:bakeBasinCover", ":3d:cedar-inlet:art:bakeMeadowGrass", ":3d:cedar-inlet:art:bakeFirImpostors",
+        ":3d:cedar-inlet:art:bakeSurfaceWear", ":3d:cedar-inlet:art:bakePrintedFittings", ":3d:cedar-inlet:art:bakeWindowGlass", ":3d:cedar-inlet:art:bakeWindowViews",
+        ":3d:cedar-inlet:art:bakeWarehouse", ":3d:cedar-inlet:art:bakePorchLight", ":3d:cedar-inlet:art:bakeHeadwall",
+        ":3d:cedar-inlet:art:bakeSurfaceHeights", ":3d:cedar-inlet:art:bakeShoreDeposits", ":3d:cedar-inlet:art:bakeWindRipples", ":3d:cedar-inlet:art:bakeCloudVolume",
+        ":3d:cedar-inlet:art:bakeShoreShaders")
+}
+
 val glRuntime = configurations.create("glRuntimeClasspath") { isCanBeConsumed = false }
 val vulkanRuntime = configurations.create("vulkanRuntimeClasspath") { isCanBeConsumed = false }
 val webGpuRuntime = configurations.create("wgpuRuntimeClasspath") {

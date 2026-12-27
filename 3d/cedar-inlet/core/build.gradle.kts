@@ -27,14 +27,8 @@ dependencies {
     testRuntimeOnly(libs.junit.launcher)
 }
 
-tasks.processResources {
-    from(layout.projectDirectory.dir("../assets"))
-    mustRunAfter(":3d:cedar-inlet:art:exportModels", ":3d:cedar-inlet:art:exportDriftwood", ":3d:cedar-inlet:art:exportWarehouse",
-        ":3d:cedar-inlet:art:bakeShoreStones", ":3d:cedar-inlet:art:bakeBasinCover", ":3d:cedar-inlet:art:bakeMeadowGrass", ":3d:cedar-inlet:art:bakeFirImpostors",
-        ":3d:cedar-inlet:art:bakeSurfaceWear", ":3d:cedar-inlet:art:bakePrintedFittings", ":3d:cedar-inlet:art:bakeWindowGlass", ":3d:cedar-inlet:art:bakeWindowViews",
-        ":3d:cedar-inlet:art:bakeWarehouse", ":3d:cedar-inlet:art:bakePorchLight", ":3d:cedar-inlet:art:bakeHeadwall",
-        ":3d:cedar-inlet:art:bakeSurfaceHeights", ":3d:cedar-inlet:art:bakeShoreDeposits", ":3d:cedar-inlet:art:bakeWindRipples", ":3d:cedar-inlet:art:bakeCloudVolume",
-        ":3d:cedar-inlet:art:bakeShoreShaders")
+sourceSets.test {
+    resources.srcDir(layout.projectDirectory.dir("../assets"))
 }
 
 tasks.test {

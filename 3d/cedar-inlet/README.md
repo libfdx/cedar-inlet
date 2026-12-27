@@ -1,6 +1,6 @@
 # Cedar Inlet
 
-Cedar Inlet is a 3D [libFDX](https://github.com/libfdx/libfdx) demo for desktop and web.
+Cedar Inlet is a 3D [libFDX](https://github.com/libfdx/libfdx) demo for desktop, Android and web.
 [Play Cedar Inlet in your browser](https://libfdx.github.io/samples/3d/cedar-inlet/).
 
 ## Run locally
@@ -24,6 +24,63 @@ The three desktop tasks select OpenGL, Vulkan and native WebGPU respectively. Th
 
 Run `./gradlew :3d:cedar-inlet:core:test` to check the game logic and assets.
 
+### Android
+
+Use Android SDK Platform 36 and Platform-Tools. Set `sdk.dir` in the repository's
+`local.properties` if Gradle cannot locate the SDK. Connect an Android 10 or
+newer device with OpenGL ES 3.0, enable USB debugging and authorize this
+computer. Check that `adb devices -l` lists the unlocked device, then run
+
+```shell
+./gradlew :3d:cedar-inlet:platform:android:libfdx_android_gles_run
+./gradlew :3d:cedar-inlet:platform:android:libfdx_android_vulkan_run
+```
+
+Choose one task. Each Android run task closes the previous Cedar Inlet session
+before installing the APK so the requested renderer and mode take effect.
+The app icon opens OpenGL ES. The Vulkan task selects
+libFDX's direct Vulkan provider and requires a Vulkan-capable device.
+The pinned libFDX snapshot includes the Android backend and Vulkan JNI
+library. Both renderers are packaged in the same APK.
+
+Both tasks use the same `play` build, signed with the local debug key and
+running with Android debugging off. To build that APK without a device, run
+`./gradlew :3d:cedar-inlet:platform:android:assemblePlay`. The output is
+`3d/cedar-inlet/platform/android/build/outputs/apk/play/cedar-inlet-play.apk`.
+Use `./gradlew :3d:cedar-inlet:platform:android:assembleDebug` to build with
+the debugger enabled.
+
+The APK includes the scene assets and requests Android's larger app heap.
+The app opens in landscape with **Performance** quality and 50% render
+resolution. The interface stays at native resolution. Use **Settings → Graphics**
+to change these defaults. Saved choices carry over to later launches.
+
+Tap **Play**, use the stick to paddle and drag outside the controls to look
+around. Tap **Walk** to go ashore. If Android discards the graphics surface
+while the app is in the background, the scene reloads when you return.
+
+#### Compare Android renderers
+
+Run each task separately and let the app exit before starting the next one.
+Keep the device unlocked and allow it to cool between runs.
+
+```shell
+./gradlew :3d:cedar-inlet:platform:android:libfdx_android_gles_benchmark_run
+./gradlew :3d:cedar-inlet:platform:android:libfdx_android_vulkan_benchmark_run
+```
+
+Each task installs and launches Cedar. The Gradle task finishes when the
+activity starts. The app ignores saved graphics preferences, loads the scene,
+then runs Inlet 3 at Performance quality and 50% render resolution.
+The route takes five minutes plus warm-up and can take longer at low frame rates.
+Leave the playback controls untouched. In Android Studio Logcat, select the
+Cedar Inlet process and look for `Cedar Inlet benchmark`. The header gives the
+renderer and resolution. Each location has a row and `All` summarizes the tour.
+Compare average FPS and p99 frame time across runs. Check the
+`Cedar Inlet texture levels` line at the start of timing to see the actual
+mip counts for sky, terrain and foliage, plus terrain anisotropy. A count of
+one means the texture has only its full-resolution image.
+
 ## How the opening loads
 
 The first view uses a small sky texture and a simplified shoreline. The lake keeps moving while the scene loads. The cabin and dock appear together, then the renderer adds mountains, trees and the surveyed shore as their geometry and materials arrive. Lighting, reflections and post-processing switch on once the required uploads and shader pipelines are ready.
@@ -31,7 +88,7 @@ The first view uses a small sky texture and a simplified shoreline. The lake kee
 - [CedarInletApplication](core/src/main/java/io/github/libfdx/samples/cedarinlet/CedarInletApplication.java) creates the manager with `Assets.create(fdx, assetExecutor)`. The opening uses the default byte and image loaders. Cedar Inlet assembles its own geometry from GLB bytes.
 - [InletAssets](core/src/main/java/io/github/libfdx/samples/cedarinlet/InletAssets.java) groups the inputs in one scope. Each batch has its own `whenReady` callback. The callbacks signal readiness, leaving CPU preparation to the scene scheduler and GPU work to the frame loop.
 - [OpeningScene](core/src/main/java/io/github/libfdx/samples/cedarinlet/world/OpeningScene.java) starts building and terrain requests together. The building survey can start before terrain downloads finish. Terrain preparation uses that survey, even when its files arrive first.
-- [OpeningMaterials](core/src/main/java/io/github/libfdx/samples/cedarinlet/OpeningMaterials.java) keeps up to two material image requests in flight on touch devices and five elsewhere. It can upload a ready map while an earlier request is still loading. Maps that share channels finish together and stay available until packing completes.
+- [OpeningMaterials](core/src/main/java/io/github/libfdx/samples/cedarinlet/OpeningMaterials.java) loads one material at a time on Android after uploading the scene geometry. This keeps the largest image decodes separate from temporary mesh data. Android decodes large material maps directly at their mobile resolution. Touch browsers allow two in-flight images and other targets allow five. Maps that share channels load as a pair and stay available until packing completes.
 
 The application releases temporary inputs as each stage finishes. It closes the opening scope and its manager after the last upload, even while the driver is still compiling shaders. The renderer owns the resulting GPU resources. Choosing morning light or retrying a missing paddler later starts a fresh batch on demand.
 
@@ -76,7 +133,7 @@ These adjustments last for the session. Choosing a time of day restores its ligh
 
 The lake stays animated while the scene loads. The cabin and dock appear together once the roof, walls and door are ready. Progress appears near the bottom of the window. Travel and settings become available when the full scene is ready.
 
-Desktop uses a bounded worker pool for loading and mesh preparation. The browser requests scene assets asynchronously and builds geometry in short slices that yield to the event loop. Both paths limit the number of pending images and upload geometry a page at a time on the graphics thread. The time budget applies between operations. An individual upload or driver shader compilation can take longer. Optional parallax, silhouette and wireframe pipelines start when selected.
+Desktop and Android use a bounded worker pool for loading and mesh preparation. The browser requests scene assets asynchronously and builds geometry in short slices that yield to the event loop. All platforms limit the number of pending images and upload geometry a page at a time on the graphics thread. The time budget applies between operations. An individual upload or driver shader compilation can take longer. Optional parallax, silhouette and wireframe pipelines start when selected.
 
 The opening menu offers **Play**, **Settings** and **Benchmark**. Choose **Play** and press a movement key to take the helm. Open the in-game menu to change travel mode, destination or time of day. The FPS counter beside the top-right menu button shows the average over the last second. Both stay visible when the controls hint is hidden. The simulation continues behind the menu.
 

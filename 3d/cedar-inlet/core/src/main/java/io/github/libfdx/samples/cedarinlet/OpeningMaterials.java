@@ -44,18 +44,19 @@ final class OpeningMaterials {
     private AssetBatch pair;
     private AssetLease<ImageData> channels;
 
-    OpeningMaterials(AssetScope scene, boolean mobile) {
+    OpeningMaterials(AssetScope scene, int limit) {
         this.scene = scene;
-        limit = mobile ? 2 : 5;
+        this.limit = limit;
         refill();
     }
 
     private void refill() {
-        while (requested < FILES.size() && requested - uploaded < limit) {
+        // A single upload can require both an image and its packed channels.
+        while (requested < FILES.size() && (requested - uploaded < limit || (limit == 1 && pair != null))) {
             String path = FILES.get(requested++);
             AssetBatch batch = pair == null ? scene.createBatch() : pair;
             var image = batch.load(path, ImageData.class);
-            // These channels are packed into the next map. Their requests may span two refills.
+            // These channels are packed into the next map.
             if (path.equals("terrain/basin-relief.jpg") || path.equals("terrain/surface-heights.png")) {
                 channels = image;
                 pair = batch;

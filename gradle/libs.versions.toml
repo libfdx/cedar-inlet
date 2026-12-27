@@ -1,6 +1,10 @@
 [versions]
+androidGradlePlugin = "9.1.0"
 junit = "5.13.4"
 teavm = "0.17.1"
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }
 
 [libraries]
 libfdx-application = { module = "io.github.libfdx:application", version.ref = "libfdx" }
@@ -15,10 +19,12 @@ libfdx-graphicsVisibility = { module = "io.github.libfdx:graphics_visibility", v
 libfdx-graphicsWater = { module = "io.github.libfdx:graphics_water", version.ref = "libfdx" }
 libfdx-graphicsWind = { module = "io.github.libfdx:graphics_wind", version.ref = "libfdx" }
 
+libfdx-backendAndroid = { module = "io.github.libfdx:backend_android", version.ref = "libfdx" }
 libfdx-backendDesktop = { module = "io.github.libfdx:backend_desktop", version.ref = "libfdx" }
 libfdx-backendWeb = { module = "io.github.libfdx:backend_web", version.ref = "libfdx" }
 libfdx-glDesktop = { module = "io.github.libfdx:gl_desktop", version.ref = "libfdx" }
 libfdx-glWeb = { module = "io.github.libfdx:gl_web", version.ref = "libfdx" }
+libfdx-vulkanAndroidJni = { module = "io.github.libfdx:vulkan_android_jni", version.ref = "libfdx" }
 libfdx-vulkanDesktop = { module = "io.github.libfdx:vulkan_desktop", version.ref = "libfdx" }
 libfdx-wgpuCore = { module = "io.github.libfdx:wgpu_core", version.ref = "libfdx" }
 libfdx-wgpuDesktopFfm = { module = "io.github.libfdx:wgpu_desktop_ffm", version.ref = "libfdx" }

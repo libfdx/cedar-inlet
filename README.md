@@ -1,6 +1,6 @@
 # FDX Playground
 
-Desktop and browser examples built with [libFDX](https://github.com/libfdx/libfdx).
+Desktop, Android and browser examples built with [libFDX](https://github.com/libfdx/libfdx).
 Each example keeps its code, assets, launchers and guide together.
 
 | Example | Run in your browser | Source |
@@ -17,10 +17,18 @@ Use JDK 25 and the wrapper at the repository root. In PowerShell, use
 ./gradlew :3d:cedar-inlet:platform:web:libfdx_web_webgl_run
 ```
 
-See the [Cedar Inlet guide](3d/cedar-inlet/README.md) for Vulkan, WebGPU,
-benchmarks and asset tools.
+For Android, install SDK Platform 36 and Platform-Tools, connect a device
+with USB debugging enabled, and choose a renderer.
 
-Run `./gradlew :check` to test the examples and compile their launchers.
+```shell
+./gradlew :3d:cedar-inlet:platform:android:libfdx_android_gles_run
+./gradlew :3d:cedar-inlet:platform:android:libfdx_android_vulkan_run
+```
+
+See the [Cedar Inlet guide](3d/cedar-inlet/README.md) for the APK, touch
+controls, Vulkan, WebGPU, benchmarks and asset tools.
+
+Run `./gradlew :check` to test the examples and compile their launchers, including Android (SDK Platform 36).
 Run `./gradlew :stage_pages` to build the browser apps in `build/pages/samples/`.
 The `libfdxVersion` property in [gradle.properties](gradle.properties) pins the
 plugin and libraries together. A snapshot version uses the first seven
@@ -44,7 +52,7 @@ desktop, CMake and Emscripten for web).
 ./gradlew :libfdx:libfdx:framework:fdx:platform:web:generate_runtime_fdx_web_native
 ```
 
-Remove the setting to return to the published version, or use
+Set `localBuild=false` in `local.properties` to use the pinned version, or run
 `./gradlew -PlocalBuild=false :check` for a single build. If the sibling
 checkout is missing, Gradle warns and uses the published version.
 
